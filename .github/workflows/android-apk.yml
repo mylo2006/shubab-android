@@ -13,7 +13,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Extract project
-        run: unzip -o Shubab_Android_v0.7.zip -d project
+        run: unzip -o Shubab_Android_v0.8.zip -d project
 
       - uses: actions/setup-java@v4
         with:
@@ -46,5 +46,5 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: Shubab-v0.7-APK
+          name: Shubab-v0.8-APK
           path: project/app/build/outputs/apk/debug/*.apk
