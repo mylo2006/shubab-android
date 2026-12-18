@@ -30,9 +30,12 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.ui.semantics.*
-import android.view.WindowManager
+import android.graphics.Rect
+import android.view.ViewTreeObserver
+import androidx.core.view.WindowInsetsCompat
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.focus.onFocusChanged
 
 internal data class AiEdit(val fx:Fx,val switches:StudioEffects,val note:String)
 private fun fmt(x:Number)="%.1f".format(java.util.Locale.ROOT,x.toDouble())
@@ -116,7 +119,7 @@ internal fun proposeAi(model:CommandModel,text:String,initial:Fx,start:StudioEff
     val key=remember(song) { java.util.UUID.nameUUIDFromBytes(song.toByteArray()).toString() }
     val saved=remember(key,src) { AiLog.decode(if(src==null)null else store.getString(key,null)) }
     var open by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
-    var text by remember(key,src){mutableStateOf("")}
+    var text by rememberSaveable(key,src == null){mutableStateOf("")}
     val history=remember(key,src){mutableStateListOf<Pair<Boolean,String>>().also{it.addAll(saved.lines)}}
     var previous by remember(key,src){mutableStateOf(saved.previous)}
     var command by remember(key,src){mutableStateOf("")}
@@ -232,15 +235,26 @@ internal fun proposeAi(model:CommandModel,text:String,initial:Fx,start:StudioEff
         job?.start()
     }
     Dialog(onDismissRequest={close()},properties=DialogProperties(usePlatformDefaultWidth=false,decorFitsSystemWindows=false)){
-        val window=(LocalView.current.parent as? DialogWindowProvider)?.window
-        SideEffect { window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE) }
+        // Let Compose configure its dialog per Android version: resize on older
+        // versions, IME insets on newer ones. Forcing resize on all versions can
+        // leave the dialog laid out below the IME.
+        val density=LocalDensity.current
         val focus=LocalFocusManager.current
         val scroll=rememberScrollState()
-        val typing=WindowInsets.ime.getBottom(LocalDensity.current)>0
-        LaunchedEffect(serial,scroll.maxValue){scroll.scrollTo(scroll.maxValue)}
+        var fieldFocused by remember { mutableStateOf(false) }
+        val visibleOverlap=dialogBottomOverlap()
+        val imeBottom=WindowInsets.ime.getBottom(density)
+        val safeBottom=WindowInsets.safeDrawing.getBottom(density)
+        val typing=imeBottom>0 || (fieldFocused && visibleOverlap>safeBottom+with(density){48.dp.roundToPx()})
+        // Some keyboards resize the visible frame without delivering matching
+        // Compose insets. Only add the still-uncovered part, not the full IME twice.
+        val extraBottom=with(density){
+            (if(fieldFocused || typing) (visibleOverlap-safeBottom).coerceAtLeast(0) else 0).toDp()
+        }
+        LaunchedEffect(serial,scroll.maxValue,typing){scroll.scrollTo(scroll.maxValue)}
         fun submit(){if(text.isNotBlank()){focus.clearFocus();send(text)}}
         fun loadSong(){focus.clearFocus();proposal=null;openSong()}
-        BoxWithConstraints(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFFE8F0FF),Color(0xFFF7F9FE),Color(0xFFEFF4FF)))).systemBarsPadding().displayCutoutPadding().imePadding()){
+        BoxWithConstraints(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFFE8F0FF),Color(0xFFF7F9FE),Color(0xFFEFF4FF)))).windowInsetsPadding(WindowInsets.safeDrawing).padding(bottom=extraBottom)){
             val small=maxHeight<430.dp || typing
             val tiny=maxHeight<255.dp
             val ready=src!=null && !busy
@@ -270,7 +284,8 @@ internal fun proposeAi(model:CommandModel,text:String,initial:Fx,start:StudioEff
                         Text(if(playing)"  정지" else "  재생",color=Color.White)
                     }
                 }
-                Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padding(vertical=12.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
+                Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padding(vertical=if(small)6.dp else 12.dp)
+                    .semantics{contentDescription="음악 대화"},verticalArrangement=Arrangement.spacedBy(if(small)8.dp else 12.dp)){
                     if(!small || history.isEmpty()){
                         ChatBubble(false,if(src==null)"안녕! 어떤 음악을 다듬어 볼까?\n완성곡을 열면 소리를 분석하고 원하는 효과를 제안할게." else "어떤 소리로 바꾸고 싶어?\n전체 최적화를 누르면 음량, EQ, 타격감과 공간감을 함께 점검해.")
                         if(src==null)Button({loadSong()},Modifier.padding(start=38.dp),enabled=!busy,colors=ButtonDefaults.buttonColors(containerColor=blue)){
@@ -289,14 +304,23 @@ internal fun proposeAi(model:CommandModel,text:String,initial:Fx,start:StudioEff
                         ChatChip("취소"){send("제안 취소")}
                     }
                 }
+                if(this@BoxWithConstraints.maxHeight>=116.dp){
+                    val options=listOfNotNull("전체 최적화","음량만 맞춰줘",if(previous!=null)"조금 더" else null,if(steps.size>0)"아까보다 약하게" else null,if(steps.size>0)"방금 효과 취소해" else null,if(steps.size>=3)"세 단계 전으로" else null,"음원 분석","보컬이 먹먹해","베이스가 따로 놀아","소리가 쨍해","풍성하게","보컬을 앞으로","목소리가 튀어","자동 마스터링","베이스 2dB 올려","리버브 10% 올려","치찰음 줄여","보컬 선명하게","드럼 2dB 올려")
+                    Row(Modifier.fillMaxWidth().semantics{contentDescription="명령어 예시"}
+                        .horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(7.dp)){
+                        for(s in options)ChatChip(s){if(job==null&&!busy){if(src==null)text=s else if(text.isNotBlank())text=(text.trimEnd()+" "+s).take(160) else {focus.clearFocus();send(s)}}}
+                    }
+                }
                 val enabled=!busy&&job==null&&text.isNotBlank()
-                Row(Modifier.fillMaxWidth().padding(vertical=7.dp).background(Color.White,RoundedCornerShape(29.dp))
+                Row(Modifier.fillMaxWidth().padding(top=if(small)2.dp else 7.dp,bottom=if(small)3.dp else 10.dp)
+                    .background(Color.White,RoundedCornerShape(29.dp))
                     .border(1.dp,if(typing)blue else Color(0xFFB5C8EC),RoundedCornerShape(29.dp)).padding(5.dp),verticalAlignment=Alignment.CenterVertically){
                     IconButton({loadSong()},enabled=!busy&&job==null,modifier=Modifier.semantics{contentDescription="완성곡 열기"}){Glyph("plus",blue)}
-                    BasicTextField(value=text,onValueChange={text=it.take(160)},modifier=Modifier.weight(1f).padding(horizontal=3.dp).semantics{contentDescription="음악 요청 입력"},
-                        enabled=job==null,singleLine=true,textStyle=TextStyle(color=ink,fontSize=16.sp),cursorBrush=SolidColor(blue),
+                    BasicTextField(value=text,onValueChange={text=it.take(160)},modifier=Modifier.weight(1f).padding(horizontal=3.dp)
+                        .onFocusChanged{fieldFocused=it.isFocused}.semantics{contentDescription="음악 요청 입력"},
+                        enabled=job==null,maxLines=if(tiny)2 else 3,textStyle=TextStyle(color=ink,fontSize=16.sp,lineHeight=22.sp),cursorBrush=SolidColor(blue),
                         keyboardOptions=KeyboardOptions(imeAction=ImeAction.Send),keyboardActions=KeyboardActions(onSend={submit()}),
-                        decorationBox={field->Box(Modifier.fillMaxWidth().heightIn(min=48.dp),contentAlignment=Alignment.CenterStart){
+                        decorationBox={field->Box(Modifier.fillMaxWidth().heightIn(min=44.dp),contentAlignment=Alignment.CenterStart){
                             if(text.isEmpty())Text(if(job!=null)"분석 중…" else "원하는 소리를 말해 줘",color=slate,fontSize=14.sp,maxLines=1)
                             field()
                         }})
@@ -304,17 +328,41 @@ internal fun proposeAi(model:CommandModel,text:String,initial:Fx,start:StudioEff
                         Glyph("send",if(enabled)Color.White else blue)
                     }
                 }
-                if(this@BoxWithConstraints.maxHeight>=170.dp){
-                    val options=listOfNotNull("전체 최적화","음량만 맞춰줘",if(previous!=null)"조금 더" else null,if(steps.size>0)"아까보다 약하게" else null,if(steps.size>0)"방금 효과 취소해" else null,if(steps.size>=3)"세 단계 전으로" else null,"음원 분석","보컬이 먹먹해","베이스가 따로 놀아","소리가 쨍해","풍성하게","보컬을 앞으로","목소리가 튀어","자동 마스터링","베이스 2dB 올려","리버브 10% 올려","치찰음 줄여","보컬 선명하게","드럼 2dB 올려")
-                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(7.dp)){
-                        for(s in options)ChatChip(s){if(job==null&&!busy){if(src==null)text=s else if(text.isNotBlank())text=(text.trimEnd()+" "+s).take(160) else {focus.clearFocus();send(s)}}}
-                    }
-                    Spacer(Modifier.height(if(small) 2.dp else 14.dp))
-                }
             }
         }
     }
 }
+@Composable
+private fun dialogBottomOverlap():Int {
+    val view=LocalView.current
+    var overlap by remember(view){mutableIntStateOf(0)}
+    DisposableEffect(view) {
+        val frame=Rect()
+        val xy=IntArray(2)
+        fun measure() {
+            val root=view.rootView
+            if(root.height<=0)return
+            root.getLocationOnScreen(xy)
+            root.getWindowVisibleDisplayFrame(frame)
+            val compat=WindowInsetsCompat.toWindowInsetsCompat(root.rootWindowInsets ?: run {
+                overlap=(xy[1]+root.height-frame.bottom).coerceIn(0,root.height)
+                return
+            },root)
+            val reported=compat.getInsets(WindowInsetsCompat.Type.ime()).bottom
+            // The visible-frame fallback measures actual overlap with this
+            // window. Restrict it to valid coordinates (not detached sentinels).
+            val covered=if(frame.height()>0)(xy[1]+root.height-frame.bottom).coerceIn(0,root.height) else 0
+            overlap=max(covered,reported)
+        }
+        val listener=ViewTreeObserver.OnGlobalLayoutListener{measure()}
+        val tree=view.viewTreeObserver
+        tree.addOnGlobalLayoutListener(listener)
+        measure()
+        onDispose{if(tree.isAlive)tree.removeOnGlobalLayoutListener(listener)}
+    }
+    return overlap
+}
+
 private val blue=Color(0xFF285DE0)
 private val ink=Color(0xFF132849)
 private val slate=Color(0xFF526789)
