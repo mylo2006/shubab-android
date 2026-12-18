@@ -60,7 +60,8 @@ internal object TrackRhythmFeatures {
             if (relative < 1.0) { attack[i] *= relative * relative; bodyAttack[i] *= relative * relative }
         }
         val fps = rate.toDouble()/hop
-        val stable = RhythmPulseTracker.track(attack, fps, legacyBpm, check) ?: return null
+        val stable = RhythmPulseTracker.track(attack, fps, legacyBpm, check)
+            ?: return SlowPhaseRecovery.recover(attack, bodyAttack, fps, legacyBpm, check)
         return RhythmPulseTracker.resolveHalfTime(stable, bodyAttack, fps)
     }
 }
