@@ -31,6 +31,9 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.*
 import android.graphics.Rect
 import android.app.Activity
+import android.net.Uri
+import android.media.MediaMetadataRetriever
+import kotlinx.coroutines.flow.first
 import android.os.Build
 import android.view.ViewTreeObserver
 import androidx.core.view.WindowInsetsCompat
@@ -112,7 +115,8 @@ internal fun proposeAi(model:CommandModel,text:String,initial:Fx,start:StudioEff
 }
 
 @Composable internal fun AiPanel(src:AudioData?,canBoost:Boolean,fx:Fx,e:StudioEffects,busy:Boolean,
-    playing:Boolean,original:Boolean,toggle:()->Unit,compare:(Boolean)->Unit,openSong:()->Unit,open:Boolean,onClose:()->Unit,tracks:AiTracks,song:String,apply:(Fx,StudioEffects)->Unit){
+    playing:Boolean,original:Boolean,toggle:()->Unit,compare:(Boolean)->Unit,openSong:()->Unit,open:Boolean,onClose:()->Unit,tracks:AiTracks,song:String,
+    musicStatus:()->AiMusicStatus,genreUri:Uri?,apply:(Fx,StudioEffects)->Unit){
     val context=LocalContext.current
     val scope=rememberCoroutineScope()
     var model by remember {mutableStateOf<CommandModel?>(null)}
@@ -127,9 +131,13 @@ internal fun proposeAi(model:CommandModel,text:String,initial:Fx,start:StudioEff
     val steps=remember(key,src){AiSteps()}
     var job by remember(tracks){mutableStateOf<Job?>(null)}
     var serial by remember(key,src){mutableIntStateOf(0)}
+    var helpOpen by rememberSaveable(key,src == null){mutableStateOf(false)}
     var phase by remember(tracks){mutableStateOf("음원 분석 중…")}
     var level by remember(tracks){mutableStateOf<AiLevel?>(null)}
     var tones by remember(tracks){mutableStateOf<Map<String,ToneRead>?>(null)}
+    val currentMusicStatus by rememberUpdatedState(musicStatus)
+    var genreLoaded by remember(genreUri){mutableStateOf(false)}
+    var genreTag by remember(genreUri){mutableStateOf<String?>(null)}
     val currentFx by rememberUpdatedState(fx)
     val flags by rememberUpdatedState(e)
     DisposableEffect(tracks){onDispose{job?.cancel()}}
@@ -151,6 +159,37 @@ internal fun proposeAi(model:CommandModel,text:String,initial:Fx,start:StudioEff
         proposal=null
         say(false,"적용 완료 · $command\n ${steps.size}단계까지 되돌릴 수 있어. 원곡과 보정음을 비교해 봐.")
     }
+    suspend fun showMusicReport(audio:AudioData) {
+        phase="박자·조성·음정 확인 중…"
+        if(!genreLoaded) {
+            genreTag=withContext(Dispatchers.IO) {
+                genreUri?.let { uri ->
+                    runCatching {
+                        val reader=MediaMetadataRetriever()
+                        try {
+                            reader.setDataSource(context,uri)
+                            cleanGenre(reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_GENRE))
+                        } finally { reader.release() }
+                    }.getOrNull()
+                }
+            }
+            genreLoaded=true
+        }
+        val measured=level ?: withContext(Dispatchers.Default) {
+            try { measureAi(audio) } catch(_:IllegalArgumentException){null}
+        }.also{level=it}
+        val status=withTimeoutOrNull(35_000) {
+            snapshotFlow { currentMusicStatus() }.first { it.music!=null || it.failed }
+        } ?: currentMusicStatus()
+        val label=when{
+            tracks.mix!=null->"완성곡"
+            tracks.voice!=null && tracks.bed!=null->"보컬·반주 (음량은 보컬)"
+            tracks.bed!=null->"반주"
+            else->"보컬"
+        }
+        currentCoroutineContext().ensureActive()
+        say(false,aiMusicReport(status,genreTag,measured,label))
+    }
     fun send(raw:String){
         if(busy||job!=null||raw.isBlank())return
         val input=raw.trim()
@@ -168,6 +207,26 @@ internal fun proposeAi(model:CommandModel,text:String,initial:Fx,start:StudioEff
         if(input in listOf("왜","왜?","이유","왜 그래?")){
             val note=proposal?.note?:steps.last?.after?.note
             say(false,if(note==null)"효과를 골라 주면 바뀔 수치를 설명할게." else note+"\n"+AiConversation.explain(proposal?.let{command}?:previous.orEmpty()))
+            return
+        }
+        if(!isAiHelpRequest(input))helpOpen=false
+        if(isAiHelpRequest(input)){
+            helpOpen=true
+            say(false,if(src==null)"먼저 곡을 열어 줘. 곡을 연 뒤 지금 쓸 수 있는 기능을 버튼으로 보여줄게."
+                else "지금 할 수 있는 일이야. 아래 버튼을 누르면 바로 연결돼. 보정은 적용 버튼을 누르기 전에는 소리를 바꾸지 않아.")
+            return
+        }
+        if(isMusicReportRequest(input)){
+            val audio=src
+            if(audio==null){say(false,"아래 + 버튼으로 분석할 곡을 먼저 열어 줘.");return}
+            phase="박자·조성·음정 확인 중…"
+            job=scope.launch(start=CoroutineStart.LAZY){
+                try{showMusicReport(audio)}
+                catch(ex:CancellationException){throw ex}
+                catch(_:Exception){say(false,"곡 정보를 읽지 못했어. 곡을 다시 열어 줘.")}
+                finally{if(job===coroutineContext[Job])job=null}
+            }
+            job?.start()
             return
         }
         proposal=null
@@ -198,6 +257,10 @@ internal fun proposeAi(model:CommandModel,text:String,initial:Fx,start:StudioEff
                 val request=masterRequest(resolved)
                 val canonical=if(request!=MasterRequest.NONE)"자동 마스터링" else resolved
                 val intent=engine.plan(canonical).singleOrNull()?.intent
+                if(intent=="analyze" && !weak && !Regex("취소|하지|말고|지마|지 마").containsMatchIn(resolved)){
+                    showMusicReport(src)
+                    return@launch
+                }
                 val full=intent=="auto_master" && request!=MasterRequest.LEVEL
                 if(intent=="auto_master"){
                     require(!Regex("취소|말고|하지|지마|지 마|않|그대로|빼고|[?？]|\\d").containsMatchIn(resolved)){"최적화 또는 음량만 맞춰줘 중 하나를 입력해 줘."}
@@ -249,7 +312,7 @@ internal fun proposeAi(model:CommandModel,text:String,initial:Fx,start:StudioEff
         val extraBottom=with(density){visibleOverlap.toDp()}
         LaunchedEffect(serial,scroll.maxValue,typing){scroll.scrollTo(scroll.maxValue)}
         fun submit(){if(text.isNotBlank()){focus.clearFocus();send(text)}}
-        fun loadSong(){focus.clearFocus();proposal=null;openSong()}
+        fun loadSong(){focus.clearFocus();proposal=null;helpOpen=false;openSong()}
         BoxWithConstraints(Modifier.fillMaxSize().background(Color.White).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)).padding(bottom=extraBottom)){
             val small=maxHeight<430.dp || typing
             val tiny=maxHeight<255.dp
@@ -294,6 +357,14 @@ internal fun proposeAi(model:CommandModel,text:String,initial:Fx,start:StudioEff
                         Text(if(busy)"곡 불러오는 중…" else phase,color=blue,fontSize=12.sp)
                         LinearProgressIndicator(Modifier.fillMaxWidth(),color=blue)
                     }
+                    if(helpOpen) AiAvailableActions(
+                        groups=aiHelpGroups(src!=null,tracks.mix!=null,canBoost,proposal!=null,steps.size>0,
+                            canLevel=tracks.voice==null||tracks.bed==null),
+                        enabled=!busy&&job==null,onDismiss={helpOpen=false}
+                    ){ action->
+                        if(action.command=="완성곡 열기") loadSong()
+                        else { focus.clearFocus();send(action.command) }
+                    }
                     if(proposal!=null)Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)){
                         Button({accept()},enabled=!busy&&job==null&&text.isBlank(),colors=ButtonDefaults.buttonColors(containerColor=blue)){Text("보정 적용",color=Color.White)}
                         ChatChip("이유 보기"){send("왜?")}
@@ -301,10 +372,10 @@ internal fun proposeAi(model:CommandModel,text:String,initial:Fx,start:StudioEff
                     }
                 }
                 if(this@BoxWithConstraints.maxHeight>=116.dp){
-                    val options=listOfNotNull("전체 최적화","음량만 맞춰줘",if(previous!=null)"조금 더" else null,if(steps.size>0)"아까보다 약하게" else null,if(steps.size>0)"방금 효과 취소해" else null,if(steps.size>=3)"세 단계 전으로" else null,"음원 분석","보컬이 먹먹해","베이스가 따로 놀아","소리가 쨍해","풍성하게","보컬을 앞으로","목소리가 튀어","자동 마스터링","베이스 2dB 올려","리버브 10% 올려","치찰음 줄여","보컬 선명하게","드럼 2dB 올려")
+                    val options=listOfNotNull("전체 최적화","음량만 맞춰줘",if(previous!=null)"조금 더" else null,if(steps.size>0)"아까보다 약하게" else null,if(steps.size>0)"방금 효과 취소해" else null,if(steps.size>=3)"세 단계 전으로" else null,"음원 분석","도움말","보컬이 먹먹해","베이스가 따로 놀아","소리가 쨍해","풍성하게","보컬을 앞으로","목소리가 튀어","자동 마스터링","베이스 2dB 올려","리버브 10% 올려","치찰음 줄여","보컬 선명하게","드럼 2dB 올려")
                     Row(Modifier.fillMaxWidth().semantics{contentDescription="명령어 예시"}
                         .horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(7.dp)){
-                        for(s in options)ChatChip(s){if(job==null&&!busy){if(src==null)text=s else if(text.isNotBlank())text=(text.trimEnd()+" "+s).take(160) else {focus.clearFocus();send(s)}}}
+                        for(s in options)ChatChip(s){if(job==null&&!busy){if(isAiHelpRequest(s)){focus.clearFocus();send(s)} else if(src==null)text=s else if(text.isNotBlank())text=(text.trimEnd()+" "+s).take(160) else {focus.clearFocus();send(s)}}}
                     }
                 }
                 val enabled=!busy&&job==null&&text.isNotBlank()
@@ -414,5 +485,30 @@ private val slate=Color(0xFF59636D)
             Text("전체 최적화 · 대화로 음향 조절",color=Color(0xFFC8DEFF),fontSize=13.sp)
         }
         Glyph("more",Color.White)
+    }
+}
+
+@Composable
+private fun AiAvailableActions(groups:List<AiHelpGroup>,enabled:Boolean,onDismiss:()->Unit,
+    run:(AiHelpAction)->Unit) {
+    Surface(shape=RoundedCornerShape(20.dp),color=Color(0xFFF4F7F9),modifier=Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(horizontal=12.dp,vertical=6.dp)) {
+            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                Text("지금 할 수 있는 것",Modifier.weight(1f),color=ink,fontWeight=FontWeight.SemiBold)
+                TextButton(onDismiss){Text("목록 닫기",color=blue)}
+            }
+            for(group in groups) {
+                Text(group.title,color=slate,fontSize=12.sp,fontWeight=FontWeight.Medium)
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                    for(action in group.actions){
+                        OutlinedButton(onClick={run(action)},enabled=enabled,
+                            contentPadding=PaddingValues(horizontal=10.dp,vertical=6.dp)){
+                            Text(action.label,color=if(enabled)blue else slate,fontSize=12.sp,maxLines=1)
+                        }
+                    }
+                }
+            }
+        }
     }
 }

@@ -131,6 +131,7 @@ class MainActivity : ComponentActivity() {
     }
     private var guideSource by mutableStateOf<AudioData?>(null)
     private var guideAnalysis by mutableStateOf<MusicResult?>(null)
+    private var aiMusicSnapshot by mutableStateOf<AiMusicSnapshot?>(null)
     private var tempoChoice by mutableIntStateOf(0)
     private val activePulse by derivedStateOf {
         guideAnalysis?.rhythmPulse?.let { SourceBeatGrid.adjust(it,tempoChoice) ?: it }
@@ -151,7 +152,7 @@ class MainActivity : ComponentActivity() {
     private val songGuide get()=detected?.takeIf{guideSource === (backing ?: vocal)}
     private var sourceMatch by mutableStateOf<SourceMatch?>(null)
     private fun invalidateSourceAnalysis() {
-        guideSource=null; guideAnalysis=null; detected=null; automatic=null; sourceMatch=null; analysisError=false; tempoChoice=0
+        guideSource=null; guideAnalysis=null; aiMusicSnapshot=null; detected=null; automatic=null; sourceMatch=null; analysisError=false; tempoChoice=0
     }
     private fun sourceChanged(clearEffects: Boolean = false) {
         bassRef=null; beatRef=null
@@ -504,6 +505,7 @@ class MainActivity : ComponentActivity() {
             }
             analysisName = name
             result = analyzed
+            aiMusicSnapshot=AiMusicSnapshot(harmony,analyzed)
             "분석 완료"
         }
     }
@@ -951,6 +953,9 @@ class MainActivity : ComponentActivity() {
                 if (!currentInput()) return@LaunchedEffect
                 analysisName = name
                 result = analysis
+                // Publish musical findings immediately; extracting drum/bass
+                // events does not need to finish before AI can describe the song.
+                aiMusicSnapshot=AiMusicSnapshot(harmony,analysis)
                 val map = entry?.map ?: withContext(Dispatchers.Default) {
                     if(hasRhythmSource) FollowAnalysis.read(harmony,analysis) { ensureActive() }
                     else FollowAnalysis.timingOnly(analysis)
@@ -1716,7 +1721,11 @@ class MainActivity : ComponentActivity() {
             AiPanel(originalMix ?: vocal ?: backing,boostSource!=null,fx,effects,busy,playing,originalComparison,
                 ::togglePlay,::compare,{openMix.launch(types)},aiChatOpen,{aiChatOpen=false},
                 AiTracks(originalMix,vocal.takeIf { originalMix==null },backing,boostStem(true)?.audio,boostStem(false)?.audio),
-                listOf(originalMix!=null,vocalUri,backingUri).joinToString("\u0000")){ next, flags ->
+                listOf(originalMix!=null,vocalUri,backingUri).joinToString("\u0000"),
+                musicStatus={
+                    val target=backing ?: vocal
+                    AiMusicStatus(aiMusicSnapshot?.takeIf{it.source===target}?.music?.let(::effectiveTiming),analysisError)
+                },genreUri=if(originalMix!=null) vocalUri else backingUri ?: vocalUri){ next, flags ->
                 compare(false); effects=flags; change(next,recordManual=false)
             }
             if (importChoiceOpen) StudioDialog(onDismissRequest={importChoiceOpen=false},
