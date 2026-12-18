@@ -11,7 +11,7 @@ import java.security.MessageDigest
 internal class TrackAnalysisCache(private val dir: File) {
     data class Entry(val music: MusicResult, val map: FollowMap)
     companion object {
-        private const val FORMAT = 14
+        private const val FORMAT = 15
         private const val MAX_ITEMS = 200_000
         private const val MAX_BYTES = 24L * 1024 * 1024
         private const val MAX_FILES = 12

@@ -159,8 +159,13 @@ internal object RhythmPulseTracker {
             max(median(xs.map{it.early}),median(xs.map{it.late})))
         fun credible(xs:List<Sample>):Boolean {
             val (on,mid,other)=phaseStrength(xs)
-            return on>.035 && mid in (on*.50)..(on*2.0) && mid>=other &&
+            val even = mid >= on*.50 && mid>=other &&
                 xs.count{it.mid>=on*.37}*5>=xs.size*3
+            // A quieter alternating snare can still define every other beat
+            // when it clearly dominates both nearby subdivision positions.
+            val alternating = mid >= on*.36 && mid >= 3*max(other,.015) &&
+                xs.count{it.mid>=on*.30 && it.mid>=1.6*max(it.early,it.late)}*5>=xs.size*3
+            return on>.035 && mid<=on*2.0 && (even || alternating)
         }
         val thirds=(0..2).map{pairs.subList(it*pairs.size/3,(it+1)*pairs.size/3)}
         // If the slow path accidentally follows only hats, the halfway phase
