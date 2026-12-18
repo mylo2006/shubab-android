@@ -212,7 +212,7 @@ internal fun proposeAi(model:CommandModel,text:String,initial:Fx,start:StudioEff
         if(!isAiHelpRequest(input))helpOpen=false
         if(isAiHelpRequest(input)){
             helpOpen=true
-            say(false,if(src==null)"먼저 곡을 열어 줘. 곡을 연 뒤 지금 쓸 수 있는 기능을 버튼으로 보여줄게."
+            say(false,if(src==null)"곡을 안 열어도 사용설명서를 볼 수 있어. 곡을 열면 분석과 보정 기능도 보여줄게."
                 else "지금 할 수 있는 일이야. 아래 버튼을 누르면 바로 연결돼. 보정은 적용 버튼을 누르기 전에는 소리를 바꾸지 않아.")
             return
         }
@@ -240,6 +240,16 @@ internal fun proposeAi(model:CommandModel,text:String,initial:Fx,start:StudioEff
             }catch(ex:IllegalArgumentException){say(false,ex.message.orEmpty())}
             return
         }
+        val coach=studioCoachAsk(input)
+        if(coach==null || isExplicitStudioManual(input))studioManualReply(input)?.let{say(false,it);return}
+        if(coach!=null && (src==null || coach !in listOf(CoachAsk.EQ,CoachAsk.DRUM))){
+            val edit=if(coach==CoachAsk.VOCODER_ACTION)
+                coachVocoderProposal(input,tracks.mix!=null,tracks.voice!=null,fx,e) else null
+            if(edit!=null){
+                command=input;proposal=edit;say(false,edit.note)
+            }else say(false,studioCoachReply(coach,input,emptyMap(),tracks.voice!=null))
+            return
+        }
         if(src==null){say(false,"아래 + 버튼으로 완성곡을 먼저 열어 줘. 원곡 파일은 그대로 두고 설정만 바꿀게.");return}
         if(input in listOf("원곡","원곡 듣기","보정음","보정음 듣기","비교 청취")){
             val a=if(input=="비교 청취")!original else input.startsWith("원곡")
@@ -250,6 +260,13 @@ internal fun proposeAi(model:CommandModel,text:String,initial:Fx,start:StudioEff
         phase="음원 분석 중…"
         job=scope.launch(start=CoroutineStart.LAZY){
             try{
+                if(coach!=null){
+                    val readings=tones?:withContext(Dispatchers.Default){
+                        tracks.available().associate { (label,a)->label to readTone(a) }
+                    }.also{tones=it}
+                    say(false,studioCoachReply(coach,input,readings,tracks.voice!=null))
+                    return@launch
+                }
                 val weak=input.replace(" ","") in listOf("아까보다약하게","좀약하게","조금약하게","약하게","절반만")
                 val resolved=if(weak) previous.orEmpty() else if(input in listOf("조금 더","좀 더","더") &&
                     previous?.contains(Regex("먹먹|따로|쨍|풍성|앞으로|튀어|답답|또렷"))==true) previous!! else AiConversation.resolve(input,previous)

@@ -37,7 +37,7 @@ class AiMusicReportTest {
         assertFalse(isMusicReportRequest("음량 3dB 올려"))
         assertFalse(isAiHelpRequest("리버브 올려"))
         val empty=aiHelpGroups(false,false,false,false,false).flatMap{it.actions}
-        assertEquals(listOf("완성곡 열기"),empty.map{it.label})
+        assertEquals(listOf("완성곡 열기","사용설명서"),empty.map{it.label})
         val backing=aiHelpGroups(true,false,false,false,false).flatMap{it.actions}.map{it.command}
         assertTrue(backing.containsAll(listOf("음원 분석","원곡 듣기","보정음 듣기","음량만 맞춰줘")))
         assertFalse(backing.any{it in listOf("전체 최적화","드럼 2dB 올려","적용","방금 효과 취소해")})
