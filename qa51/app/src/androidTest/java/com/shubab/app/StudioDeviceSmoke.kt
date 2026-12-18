@@ -36,6 +36,7 @@ class StudioDeviceSmoke : Instrumentation() {
             return
         }
         if (only == "vocoder180") { VocoderUiCheck.run(this); return }
+        if (only == "aiNatural56") { AiNaturalDevice.run(this); return }
         if (only == "sourcechange175" || only == "backingRemoval181") {
             SourceChangeDeviceTest.run(this, removeBacking=only=="backingRemoval181")
             return

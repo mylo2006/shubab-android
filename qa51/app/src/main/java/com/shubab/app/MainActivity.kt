@@ -1725,7 +1725,33 @@ class MainActivity : ComponentActivity() {
                 musicStatus={
                     val target=backing ?: vocal
                     AiMusicStatus(aiMusicSnapshot?.takeIf{it.source===target}?.music?.let(::effectiveTiming),analysisError)
-                },genreUri=if(originalMix!=null) vocalUri else backingUri ?: vocalUri){ next, flags ->
+                },genreUri=if(originalMix!=null) vocalUri else backingUri ?: vocalUri,
+                stopSong={player.stop();midiPlayer.stop()},
+                previewPositionSeconds={player.position.toDouble()/rate},openGuideScreen={ id ->
+                    when{
+                        id.startsWith("manual:")->guideScreen=id.substringAfter(':')
+                        id=="voice"->{tab=WorkTab.VOICE;vocoderSlot=0;vocoderPage=0;vocoderOpen=true}
+                        id=="start"->importChoiceOpen=true
+                        id=="split"->{
+                            splitInput=originalMix?.let { mix ->
+                                vocalUri?.let { uri -> SplitInput(uri,vocalName?:mixTitle,null,mix.frames.toDouble()/mix.sampleRate) }
+                            }
+                            splitOpen=true
+                        }
+                        id=="export" && current!=null->exportChoices=true
+                        id=="files"->toolsOpen=true
+                        id=="finish"||id=="play"->{tab=null;homeScrollScope.launch{contentScroll.scrollTo(0)}}
+                        else->{
+                            val target=when(id){
+                                "eq"->WorkTab.EQ;"sound"->WorkTab.SOUND;"bass"->WorkTab.BASS;"beat"->WorkTab.BEAT
+                                "mix"->WorkTab.MIX;"fx"->WorkTab.FX;"sfx"->WorkTab.SFX
+                                "library"->WorkTab.LIBRARY;"timeline"->WorkTab.TIMELINE
+                                "analysis"->WorkTab.ANALYSIS;"midi"->WorkTab.MIDI;else->null
+                            }
+                            if(target==null)guideScreen=id else tab=target
+                        }
+                    }
+                }){ next, flags ->
                 compare(false); effects=flags; change(next,recordManual=false)
             }
             if (importChoiceOpen) StudioDialog(onDismissRequest={importChoiceOpen=false},

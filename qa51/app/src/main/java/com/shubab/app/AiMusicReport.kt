@@ -68,7 +68,7 @@ internal fun aiMusicReport(status:AiMusicStatus, genreTag:String?, level:AiLevel
 
 internal fun isAiHelpRequest(raw:String):Boolean {
     val q=raw.trim().filterNot(Char::isWhitespace).trimEnd('!','?','.', '。','？')
-    return q in setOf("도움말","명령어","명령어예시","할수있는것","할수있는거","뭐할수있어",
+    return isNaturalCapabilityRequest(raw) || q in setOf("도움말","명령어","명령어예시","할수있는것","할수있는거","뭐할수있어",
         "어떤거할수있어","가능한거","가능한것","가능한기능","기능목록",
         "가능한거나열","가능한것나열","가능한거나열해줘","가능한것나열해줘","가능한기능나열해줘","할수있는거알려줘",
         "할수있는것알려줘","가능한거알려줘","가능한명령어알려줘","명령어알려줘")
@@ -78,7 +78,7 @@ internal data class AiHelpAction(val label:String,val command:String=label)
 internal data class AiHelpGroup(val title:String,val actions:List<AiHelpAction>)
 
 /** Show only buttons that are available for the current input and pending edit. */
-internal fun aiHelpGroups(hasSong:Boolean, wholeMix:Boolean, canBoost:Boolean, canApply:Boolean, canUndo:Boolean, canLevel:Boolean=true):List<AiHelpGroup> {
+internal fun aiHelpGroups(hasSong:Boolean, wholeMix:Boolean, canBoost:Boolean, canApply:Boolean, canUndo:Boolean, canLevel:Boolean=true, canVocode:Boolean=false):List<AiHelpGroup> {
     if(!hasSong) return listOf(AiHelpGroup("시작하기",listOf(AiHelpAction("완성곡 열기"))))
     return buildList {
         add(AiHelpGroup("곡 확인",listOf(AiHelpAction("음원 분석"),AiHelpAction("원곡 듣기"),AiHelpAction("보정음 듣기"))))
@@ -88,6 +88,8 @@ internal fun aiHelpGroups(hasSong:Boolean, wholeMix:Boolean, canBoost:Boolean, c
             add(AiHelpAction("보컬이 먹먹해"))
             add(AiHelpAction("소리가 쨍해"))
             add(AiHelpAction("리버브 10% 올려"))
+            if(canVocode)add(AiHelpAction("보코더 미리듣기"))
+            add(AiHelpAction("EQ 조정 방법"))
             if(canBoost){
                 add(AiHelpAction("베이스 2dB 올려"))
                 add(AiHelpAction("드럼 2dB 올려"))
