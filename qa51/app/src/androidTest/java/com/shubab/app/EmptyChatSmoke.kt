@@ -24,10 +24,19 @@ internal object EmptyChatSmoke {
                 do { visit(ui.rootInActiveWindow)?.let{return it};SystemClock.sleep(250) } while(SystemClock.elapsedRealtime()<deadline)
                 error("No UI node: $label")
             }
-            var a=find("SHUBAB AI 3.1")
-            while(!a.isClickable)a=a.parent?:error("No clickable AI card")
-            check(a.performAction(Node.ACTION_CLICK))
-            find("음악 요청 입력")
+            fun click(label:String) {
+                var node=find(label)
+                while(!node.isClickable)node=node.parent?:error("No clickable node: $label")
+                check(node.performAction(Node.ACTION_CLICK))
+            }
+            repeat(3) { round ->
+                click("SHUBAB AI 3.1")
+                find("음악 요청 입력")
+                if(round<2){
+                    click("닫기")
+                    ui.waitForIdle(250,10_000)
+                }
+            }
             b.putString("stream","EMPTY_CHAT_ENTRY_PASS\n")
             result=Activity.RESULT_OK
         }catch(t:Throwable){b.putString("stream",t.stackTraceToString())}

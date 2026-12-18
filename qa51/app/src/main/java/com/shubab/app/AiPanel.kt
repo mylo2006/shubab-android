@@ -404,27 +404,48 @@ internal fun proposeAi(model:CommandModel,text:String,initial:Fx,start:StudioEff
         }
         job?.start()
     }
-    // Use the main Activity window, not a full-screen Dialog. Some device
-    // themes let a dialog extend below the Activity's navigation bar.
-    Box(Modifier.fillMaxSize()) {
-        val density=LocalDensity.current
-        val focus=LocalFocusManager.current
-        val scroll=rememberScrollState()
-        var fieldFocused by remember { mutableStateOf(false) }
-        val visibleOverlap=chatWindowBottomOverlap()
-        val imeBottom=WindowInsets.ime.getBottom(density)
-        val typing=imeBottom>0 || (fieldFocused && visibleOverlap>with(density){48.dp.roundToPx()})
-        // In the Activity, adjustResize may already end the content above the
-        // keyboard. Pad only the measured intersection with the content, never
-        // the entire IME height on top of the system resize.
-        val extraBottom=with(density){visibleOverlap.toDp()}
-        LaunchedEffect(serial,scroll.maxValue,typing){scroll.scrollTo(scroll.maxValue)}
-        fun submit(){if(text.isNotBlank()){focus.clearFocus();send(text)}}
-        fun loadSong(){focus.clearFocus();stopPreview();proposal=null;helpOpen=false;openSong()}
-        BoxWithConstraints(Modifier.fillMaxSize().background(Color.White).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)).padding(bottom=extraBottom)){
+    AiChatScreen(
+        hasSong=src!=null, hasMix=tracks.mix!=null,
+        canLevel=tracks.voice==null||tracks.bed==null, canVocode=inputForVocoder!=VocoderInput.NONE,
+        trackLabels=tracks.available().joinToString(" · "){it.first},
+        canBoost=canBoost, busy=busy, working=job!=null,
+        playing=playing, original=original, previewPlaying=previewPlaying, previewChoice=previewChoice,
+        guideTopic=guideTopic, helpOpen=helpOpen, hasProposal=proposal!=null, hasPrevious=previous!=null,
+        stepCount=steps.size, phase=phase, serial=serial, history=history, text=text,
+        changeText={text=it}, dismissHelp={helpOpen=false},
+        send={send(it)}, openSong={stopPreview();proposal=null;helpOpen=false;openSong()},
+        close={close()}, accept={accept()}, startVocoderPreview={startVocoderPreview()},
+        stopPreview={stopPreview()}, compare=compare, toggle=toggle, openGuideScreen=openGuideScreen
+    )
+}
+
+@Composable
+private fun AiChatScreen(
+    hasSong:Boolean, hasMix:Boolean, canLevel:Boolean, canVocode:Boolean, trackLabels:String,
+    canBoost:Boolean, busy:Boolean, working:Boolean, playing:Boolean, original:Boolean,
+    previewPlaying:Boolean, previewChoice:Boolean, guideTopic:String?, helpOpen:Boolean,
+    hasProposal:Boolean, hasPrevious:Boolean, stepCount:Int, phase:String, serial:Int,
+    history:List<Pair<Boolean,String>>, text:String, changeText:(String)->Unit, dismissHelp:()->Unit,
+    send:(String)->Unit, openSong:()->Unit, close:()->Unit, accept:()->Unit,
+    startVocoderPreview:()->Unit, stopPreview:()->Unit, compare:(Boolean)->Unit,
+    toggle:()->Unit, openGuideScreen:(String)->Unit
+) {
+    val density=LocalDensity.current
+    val focus=LocalFocusManager.current
+    val scroll=rememberScrollState()
+    var fieldFocused by remember { mutableStateOf(false) }
+    val visibleOverlap=chatWindowBottomOverlap()
+    val imeBottom=WindowInsets.ime.getBottom(density)
+    val typing=imeBottom>0 || (fieldFocused && visibleOverlap>with(density){48.dp.roundToPx()})
+    // adjustResize may already account for the IME; pad only actual overlap.
+    val extraBottom=with(density){visibleOverlap.toDp()}
+    LaunchedEffect(serial,scroll.maxValue,typing){scroll.scrollTo(scroll.maxValue)}
+    fun submit(){if(text.isNotBlank()){focus.clearFocus();send(text)}}
+    fun loadSong(){focus.clearFocus();openSong()}
+    BoxWithConstraints(Modifier.fillMaxSize().background(Color.White).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)).padding(bottom=extraBottom)){
             val small=maxHeight<430.dp || typing
             val tiny=maxHeight<255.dp
-            val ready=src!=null && !busy
+            val ready=hasSong && !busy
             Column(Modifier.fillMaxSize().padding(horizontal=16.dp),horizontalAlignment=Alignment.CenterHorizontally){
                 if(!tiny)Row(Modifier.fillMaxWidth().padding(vertical=if(small)2.dp else 12.dp),verticalAlignment=Alignment.CenterVertically){
                     Robot(if(small)36 else 46)
@@ -433,20 +454,20 @@ internal fun proposeAi(model:CommandModel,text:String,initial:Fx,start:StudioEff
                         Text("SHUBAB AI 3.1",color=ink,fontSize=18.sp,fontWeight=FontWeight.Bold)
                         if(!small)Row(verticalAlignment=Alignment.CenterVertically){
                             Box(Modifier.size(7.dp).background(Color(0xFF0BA882),CircleShape))
-                            Text(if(src==null)"  기기 내 분석 · 곡별 대화 저장" else "  "+tracks.available().joinToString(" · "){it.first},color=slate,fontSize=12.sp,maxLines=1)
+                            Text(if(!hasSong)"  기기 내 분석 · 곡별 대화 저장" else "  "+trackLabels,color=slate,fontSize=12.sp,maxLines=1)
                         }
                     }
                     IconButton(onClick={close()},modifier=Modifier.semantics{contentDescription="닫기"}){
                         Glyph("close",slate)
                     }
                 }
-                if(!small && src!=null)Row(Modifier.fillMaxWidth().background(Color(0xFFF3F5F7),RoundedCornerShape(22.dp)).padding(5.dp),verticalAlignment=Alignment.CenterVertically){
+                if(!small && hasSong)Row(Modifier.fillMaxWidth().background(Color(0xFFF3F5F7),RoundedCornerShape(22.dp)).padding(5.dp),verticalAlignment=Alignment.CenterVertically){
                     for(a in listOf(true,false)) TextButton(onClick={stopPreview();compare(a)},Modifier.weight(1f),enabled=ready,
                         colors=ButtonDefaults.textButtonColors(containerColor=if(original==a) Color(0xFFE9F4FA) else Color.Transparent)){
                         Text(if(a)"원곡" else "보정음",color=if(original==a)blue else slate,fontWeight=FontWeight.SemiBold)
                     }
                     Spacer(Modifier.width(5.dp))
-                    Button({if(previewPlaying)stopPreview() else toggle()},enabled=ready&&job==null,colors=ButtonDefaults.buttonColors(containerColor=blue),contentPadding=PaddingValues(horizontal=17.dp)){
+                    Button({if(previewPlaying)stopPreview() else toggle()},enabled=ready&&!working,colors=ButtonDefaults.buttonColors(containerColor=blue),contentPadding=PaddingValues(horizontal=17.dp)){
                         Glyph(if(playing||previewPlaying)"stop" else "play",Color.White,16)
                         Text(if(playing||previewPlaying)"  정지" else "  재생",color=Color.White)
                     }
@@ -454,14 +475,14 @@ internal fun proposeAi(model:CommandModel,text:String,initial:Fx,start:StudioEff
                 Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padding(vertical=if(small)6.dp else 12.dp)
                     .semantics{contentDescription="음악 대화"},verticalArrangement=Arrangement.spacedBy(if(small)8.dp else 12.dp)){
                     if(!small || history.isEmpty()){
-                        ChatBubble(false,if(src==null)"안녕! 어떤 음악을 다듬어 볼까?\n완성곡을 열면 소리를 분석하고 원하는 효과를 제안할게." else "어떤 소리로 바꾸고 싶어?\n전체 최적화를 누르면 음량, EQ, 타격감과 공간감을 함께 점검해.")
-                        if(src==null)Button({loadSong()},Modifier.padding(start=38.dp),enabled=!busy,colors=ButtonDefaults.buttonColors(containerColor=blue)){
+                        ChatBubble(false,if(!hasSong)"안녕! 어떤 음악을 다듬어 볼까?\n완성곡을 열면 소리를 분석하고 원하는 효과를 제안할게." else "어떤 소리로 바꾸고 싶어?\n전체 최적화를 누르면 음량, EQ, 타격감과 공간감을 함께 점검해.")
+                        if(!hasSong)Button({loadSong()},Modifier.padding(start=38.dp),enabled=!busy,colors=ButtonDefaults.buttonColors(containerColor=blue)){
                             Glyph("plus",Color.White,18)
                             Text("  완성곡 열기",color=Color.White)
                         }
                     }
                     for((user,line) in history)ChatBubble(user,line)
-                    if(job!=null||busy){
+                    if(working||busy){
                         Text(if(busy)"곡 불러오는 중…" else phase,color=blue,fontSize=12.sp)
                         LinearProgressIndicator(Modifier.fillMaxWidth(),color=blue)
                     }
@@ -473,40 +494,40 @@ internal fun proposeAi(model:CommandModel,text:String,initial:Fx,start:StudioEff
                         }
                     }
                     if(helpOpen)ChatChip("전체 사용설명서"){send("사용설명서")}
-                    if(previewChoice)Button({startVocoderPreview()},enabled=!busy&&job==null){Text("보컬 분리하고 미리듣기")}
+                    if(previewChoice)Button({startVocoderPreview()},enabled=!busy&&!working){Text("보컬 분리하고 미리듣기")}
                     if(previewPlaying)ChatChip("보코더 미리듣기 정지"){stopPreview()}
                     if(helpOpen) AiAvailableActions(
-                        groups=aiHelpGroups(src!=null,tracks.mix!=null,canBoost,proposal!=null,steps.size>0,
-                            canLevel=tracks.voice==null||tracks.bed==null,canVocode=inputForVocoder!=VocoderInput.NONE),
-                        enabled=!busy&&job==null,onDismiss={helpOpen=false}
+                        groups=aiHelpGroups(hasSong,hasMix,canBoost,hasProposal,stepCount>0,
+                            canLevel=canLevel,canVocode=canVocode),
+                        enabled=!busy&&!working,onDismiss={dismissHelp()}
                     ){ action->
                         if(action.command=="완성곡 열기") loadSong()
                         else { focus.clearFocus();send(action.command) }
                     }
-                    if(proposal!=null)Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)){
-                        Button({accept()},enabled=!busy&&job==null&&text.isBlank(),colors=ButtonDefaults.buttonColors(containerColor=blue)){Text("보정 적용",color=Color.White)}
+                    if(hasProposal)Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                        Button({accept()},enabled=!busy&&!working&&text.isBlank(),colors=ButtonDefaults.buttonColors(containerColor=blue)){Text("보정 적용",color=Color.White)}
                         ChatChip("이유 보기"){send("왜?")}
                         ChatChip("취소"){send("제안 취소")}
                     }
                 }
                 if(this@BoxWithConstraints.maxHeight>=116.dp){
-                    val options=listOfNotNull("전체 최적화","음량만 맞춰줘",if(previous!=null)"조금 더" else null,if(steps.size>0)"아까보다 약하게" else null,if(steps.size>0)"방금 효과 취소해" else null,if(steps.size>=3)"세 단계 전으로" else null,"음원 분석","도움말","보컬이 먹먹해","베이스가 따로 놀아","소리가 쨍해","풍성하게","보컬을 앞으로","목소리가 튀어","자동 마스터링","베이스 2dB 올려","리버브 10% 올려","치찰음 줄여","보컬 선명하게","드럼 2dB 올려")
+                    val options=listOfNotNull("전체 최적화","음량만 맞춰줘",if(hasPrevious)"조금 더" else null,if(stepCount>0)"아까보다 약하게" else null,if(stepCount>0)"방금 효과 취소해" else null,if(stepCount>=3)"세 단계 전으로" else null,"음원 분석","도움말","보컬이 먹먹해","베이스가 따로 놀아","소리가 쨍해","풍성하게","보컬을 앞으로","목소리가 튀어","자동 마스터링","베이스 2dB 올려","리버브 10% 올려","치찰음 줄여","보컬 선명하게","드럼 2dB 올려")
                     Row(Modifier.fillMaxWidth().semantics{contentDescription="명령어 예시"}
                         .horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(7.dp)){
-                        for(s in options)ChatChip(s){if(job==null&&!busy){if(isAiHelpRequest(s)){focus.clearFocus();send(s)} else if(src==null)text=s else if(text.isNotBlank())text=(text.trimEnd()+" "+s).take(160) else {focus.clearFocus();send(s)}}}
+                        for(s in options)ChatChip(s){if(!working&&!busy){if(isAiHelpRequest(s)){focus.clearFocus();send(s)} else if(!hasSong)changeText(s) else if(text.isNotBlank())changeText((text.trimEnd()+" "+s).take(160)) else {focus.clearFocus();send(s)}}}
                     }
                 }
-                val enabled=!busy&&job==null&&text.isNotBlank()
+                val enabled=!busy&&!working&&text.isNotBlank()
                 Row(Modifier.fillMaxWidth().padding(top=if(small)2.dp else 7.dp,bottom=if(small)3.dp else 10.dp)
                     .background(Color.White,RoundedCornerShape(29.dp))
                     .border(1.dp,if(typing)Color(0xFFA1D1E7) else Color(0xFFE0E4E8),RoundedCornerShape(29.dp)).padding(5.dp),verticalAlignment=Alignment.CenterVertically){
-                    IconButton({loadSong()},enabled=!busy&&job==null,modifier=Modifier.semantics{contentDescription="완성곡 열기"}){Glyph("plus",blue)}
-                    BasicTextField(value=text,onValueChange={text=it.take(160)},modifier=Modifier.weight(1f).padding(horizontal=3.dp)
+                    IconButton({loadSong()},enabled=!busy&&!working,modifier=Modifier.semantics{contentDescription="완성곡 열기"}){Glyph("plus",blue)}
+                    BasicTextField(value=text,onValueChange={changeText(it.take(160))},modifier=Modifier.weight(1f).padding(horizontal=3.dp)
                         .onFocusChanged{fieldFocused=it.isFocused}.semantics{contentDescription="음악 요청 입력"},
-                        enabled=job==null,maxLines=if(tiny)2 else 3,textStyle=TextStyle(color=ink,fontSize=16.sp,lineHeight=22.sp),cursorBrush=SolidColor(blue),
+                        enabled=!working,maxLines=if(tiny)2 else 3,textStyle=TextStyle(color=ink,fontSize=16.sp,lineHeight=22.sp),cursorBrush=SolidColor(blue),
                         keyboardOptions=KeyboardOptions(imeAction=ImeAction.Send),keyboardActions=KeyboardActions(onSend={submit()}),
                         decorationBox={field->Box(Modifier.fillMaxWidth().heightIn(min=44.dp),contentAlignment=Alignment.CenterStart){
-                            if(text.isEmpty())Text(if(job!=null)"분석 중…" else "원하는 소리를 말해 줘",color=slate,fontSize=14.sp,maxLines=1)
+                            if(text.isEmpty())Text(if(working)"분석 중…" else "원하는 소리를 말해 줘",color=slate,fontSize=14.sp,maxLines=1)
                             field()
                         }})
                     IconButton({submit()},enabled=enabled,modifier=Modifier.background(if(enabled)blue else Color(0xFFEDF2F5),CircleShape).semantics{contentDescription="보내기"}){
@@ -515,8 +536,8 @@ internal fun proposeAi(model:CommandModel,text:String,initial:Fx,start:StudioEff
                 }
             }
         }
-    }
 }
+
 @Composable
 private fun chatWindowBottomOverlap():Int {
     val view=LocalView.current
