@@ -1,0 +1,16 @@
+ESC-10 — Karol J. Piczak, ESC: Dataset for Environmental Sound Classification (2015).
+Source: https://github.com/karolpiczak/ESC-50
+ESC-10 subset: Creative Commons Attribution 3.0 Unported, https://creativecommons.org/licenses/by/3.0/
+Unmodified WAV excerpts. File names in this app are listed below. Original recording credits and Freesound links follow.
+
+fire.wav — 1-17150-A-12.wav
+- [1-17150-A.ogg]: clip derived from lg fire5.wav (http://www.freesound.org/people/lgarrett/sounds/17150/) by lgarrett [CC-BY]
+
+rain.wav — 1-17367-A-10.wav
+- [1-17367-A.ogg]: clip derived from unlocki door to mod rain.wav (http://www.freesound.org/people/cognito%20perceptu/sounds/17367/) by cognito perceptu [CC0]
+
+clock.wav — 1-21934-A-38.wav
+- [1-21934-A.ogg]: clip derived from 20060810.peters.clock.01.flac (http://www.freesound.org/people/dobroide/sounds/21934/) by dobroide [CC-BY]
+
+waves.wav — 1-28135-A-11.wav
+- [1-28135-A.ogg]: clip derived from Branding_kort.wav (http://www.freesound.org/people/HerbertBoland/sounds/28135/) by HerbertBoland [CC-BY]

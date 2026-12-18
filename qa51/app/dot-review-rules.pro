@@ -1,0 +1,5 @@
+-dontoptimize
+-dontobfuscate
+-keep class ai.onnxruntime.** { *; }
+-dontwarn javax.sound.sampled.**
+-dontwarn sun.misc.Cleaner
