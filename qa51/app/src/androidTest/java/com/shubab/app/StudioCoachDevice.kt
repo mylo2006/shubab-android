@@ -87,12 +87,12 @@ internal object StudioCoachDevice {
             tap(waitFor("보정 적용",true,clickable=true))
             waitFor("적용 완료")
             check(audio.readBytes().contentEquals(pcm))
-            out.putString("stream","COACH_UI_PASS: empty chat, clickable help, manual, measured EQ, drum advice, safe proposal/apply, unchanged source\n")
+            out.putString("stream","COACH_UI_PASS: empty chat, help command, manual, measured EQ, drum advice, safe proposal/apply, unchanged source\n")
             result=Activity.RESULT_OK
         }catch(t:Throwable){
-            out.putString("stream",t.stackTraceToString())
+            out.putString("stream",android.util.Log.getStackTraceString(t))
         }finally{
-            live?.let{a->runCatching{test.runOnMainSync{a.finish()}}}
+            try { if(live!=null)test.runOnMainSync{live?.finish()} } catch(_:Throwable) {}
             prefs.edit().putString("session",previous).commit()
             audio.delete()
             test.finish(result,out)
