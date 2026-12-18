@@ -1,0 +1,10 @@
+Four mono kick captures from Karoryfer Samples / Gogodze Phu Vol II.
+Creative Commons Zero 1.0 (CC0-1.0), https://creativecommons.org/publicdomain/zero/1.0/
+Author's license statement: https://shop.karoryfer.com/pages/free-samples
+Pinned mirror: sfzinstruments/karoryfer.gogodze-phu-vol-ii, 69a0274cdc39c99c3098cde1bc3789690de86d62
+Unaltered WAV bytes; onset alignment and gain shaping happen during preview preparation.
+Original Samples/kick_mic paths and Git blob SHA-1:
+ks_vl3_rr1.wav -> ks_3_1.wav 0b08b0ad81983deb142cb745a41d748ccc2b306f
+ks_vl3_rr2.wav -> ks_3_2.wav a1b53957a3b309bff3c405024968f58e9fe8bdc6
+ks_vl5_rr1.wav -> ks_5_1.wav 21ddbe04fa45f545cfbf960e62c80e66ea42d02b
+ks_vl5_rr2.wav -> ks_5_2.wav adab3d0f32b519f5f56ceaa863fb1e043ea69e29

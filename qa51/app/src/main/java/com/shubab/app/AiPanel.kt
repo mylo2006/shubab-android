@@ -1,0 +1,372 @@
+package com.shubab.app
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import kotlin.math.*
+import kotlinx.coroutines.*
+import shubab.ai.CommandModel
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.platform.LocalFocusManager
+
+import androidx.compose.foundation.*
+import androidx.compose.foundation.text.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.graphics.*
+import androidx.compose.ui.geometry.*
+import androidx.compose.ui.text.*
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.compose.ui.semantics.*
+import android.view.WindowManager
+
+internal data class AiEdit(val fx:Fx,val switches:StudioEffects,val note:String)
+private fun fmt(x:Number)="%.1f".format(java.util.Locale.ROOT,x.toDouble())
+internal fun proposeAi(model:CommandModel,text:String,initial:Fx,start:StudioEffects,level:AiLevel?,canBoost:Boolean):AiEdit {
+    val actions=model.plan(text)
+    require(actions.isNotEmpty() && !Regex("지\\s*마|지\\s*말|말고|그대로|빼고|않|안\\s*해|취소|[?？]").containsMatchIn(text)){"명령을 확인해 줘. 예시 버튼을 눌러도 돼."}
+    require(actions.size==1 || actions.none{it.intent in listOf("auto_master","analyze")}){"분석과 마스터링은 따로 요청해 줘."}
+    require(Regex("[+-]?\\d+(?:\\.\\d+)?").findAll(text.replace("808","베이스")).count()==actions.count{it.value!=null}){"수치와 단위를 확인해 줘."}
+    var f=initial
+    var e=start.copy(enabled=true)
+    val notes=mutableListOf<String>()
+    for(a in actions){
+        val up=a.intent.endsWith("_up")
+        val direction=if(up) 1f else -1f
+        val n=a.value?.toFloat()
+        require(n==null || n>0){"양수와 방향을 함께 입력해 줘."}
+        fun delta(base:Float,default:Float=.1f):Float {
+            require(a.unit==null || a.unit=="%"){"이 효과는 %로 조정해 줘."}
+            return (base+direction*(n?.div(100)?:default)).coerceIn(0f,1f)
+        }
+        val m=f.master
+        val p=f.post
+        fun quality(next:MasterSettings,line:String){
+            f=f.copy(master=next)
+            e=e.copy(quality=true)
+            notes+=line
+        }
+        when(a.intent){
+            "analyze","auto_master"->{
+                require(n==null && level!=null){"완성곡을 열고 수치 없이 요청해 줘."}
+                val loud=requireNotNull(level.lufs){"측정할 수 있는 구간이 너무 짧거나 조용해."}
+                notes+="입력 음량 ${fmt(loud)} LUFS · 추정 피크 ${fmt(level.peak)} dBTP"
+                if(a.intent=="analyze") return AiEdit(initial,start,notes.first())
+                val db=min(-14-loud,-1.5-level.peak).coerceIn(-18.0,6.0)
+                quality(m.copy(output=(.5+db/36).toFloat(),limiter=true),"출력 ${fmt(db)} dB · 리미터 켜기\n원곡 기준 목표 −14 LUFS. 다른 효과와 피크 제한에 따라 결과가 달라져.")
+            }
+            "bass_up","bass_down","drum_up","drum_down"->{
+                require(canBoost){"원곡 강화는 완성곡을 먼저 열어 줘."}
+                val bass=a.intent.startsWith("bass")
+                val b=f.originalBoost
+                val before=if(b.enabled(bass)) b.db(bass) else 0f
+                val step=when(a.unit){null->2f;"db"->n!!;"%"->n!!*.12f;else->error("dB 또는 %를 사용해 줘.")}
+                val db=(before+direction*step).coerceIn(0f,12f)
+                require(db!=before){"원곡 강화 범위는 0~12 dB야. 원음보다 더 줄일 수 없어."}
+                f=f.copy(originalBoost=b.change(bass,db>0,db))
+                notes+=(if(bass)"베이스" else "드럼")+" 강화 ${fmt(before)} → ${fmt(db)} dB"
+            }
+            "reverb_up","reverb_down","delay_up","delay_down"->{
+                val rev=a.intent.startsWith("reverb")
+                val old=if(rev){if(p.reverbOn)p.reverb else 0f}else if(p.delayOn)p.delay else 0f
+                val value=delta(old)
+                require(value!=old){"이미 조절 한계야."}
+                f=f.copy(post=if(rev)p.copy(reverbOn=value>0,reverb=value) else p.copy(delayOn=value>0,delay=value))
+                e=e.copy(post=true)
+                notes+=(if(rev)"리버브" else "딜레이")+" ${fmt(value*100)}% · 기존 효과 대상 유지"
+            }
+            "deess_down","deess_up"->{
+                require(a.unit==null||a.unit=="%")
+                val sign=if(text.contains("디에서")) direction else -direction
+                val v=(m.deEss+sign*(n?.div(100)?:.15f)).coerceIn(0f,1f)
+                quality(m.copy(deEss=v),"치찰음 억제 ${fmt(v*100)}%")
+            }
+            "vocal_clear"->{require(n==null);val v=min(1f,m.clarity+.12f);quality(m.copy(clarity=v),"전체 선명도 ${fmt(v*100)}%")}
+            "width_up","width_down"->{val v=delta(m.width,.05f);quality(m.copy(width=v),"좌우 폭 ${fmt(v*200)}%")}
+            "compression_up","compression_down"->{val v=delta(m.compression);quality(m.copy(compression=v),"압축 ${fmt(v*100)}%")}
+            "gain_up","gain_down"->{require(a.unit==null||a.unit=="db");val v=(m.output+direction*(n?:1f)/36).coerceIn(0f,1f);quality(m.copy(output=v),"출력 ${fmt((v-.5)*36)} dB")}
+            else->error("아직 연결되지 않은 명령이야. 예시를 선택해 줘.")
+        }
+    }
+    require(f!=initial || e!=start){"현재 설정과 같아."}
+    if(e!=start) notes+="관련 효과 그룹을 켜면 기존 설정도 함께 들려."
+    return AiEdit(f,e,notes.joinToString("\n"))
+}
+
+@Composable internal fun AiPanel(src:AudioData?,canBoost:Boolean,fx:Fx,e:StudioEffects,busy:Boolean,
+    playing:Boolean,original:Boolean,toggle:()->Unit,compare:(Boolean)->Unit,openSong:()->Unit,visible:Boolean,tracks:AiTracks,song:String,apply:(Fx,StudioEffects)->Unit){
+    val context=LocalContext.current
+    val scope=rememberCoroutineScope()
+    var model by remember {mutableStateOf<CommandModel?>(null)}
+    val store=remember { context.getSharedPreferences("shubab_ai3_history",0) }
+    val key=remember(song) { java.util.UUID.nameUUIDFromBytes(song.toByteArray()).toString() }
+    val saved=remember(key,src) { AiLog.decode(if(src==null)null else store.getString(key,null)) }
+    var open by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    var text by remember(key,src){mutableStateOf("")}
+    val history=remember(key,src){mutableStateListOf<Pair<Boolean,String>>().also{it.addAll(saved.lines)}}
+    var previous by remember(key,src){mutableStateOf(saved.previous)}
+    var command by remember(key,src){mutableStateOf("")}
+    var proposal by remember(tracks,fx,e,canBoost){mutableStateOf<AiEdit?>(null)}
+    val steps=remember(key,src){AiSteps()}
+    var job by remember(tracks){mutableStateOf<Job?>(null)}
+    var serial by remember(key,src){mutableIntStateOf(0)}
+    var phase by remember(tracks){mutableStateOf("음원 분석 중…")}
+    var level by remember(tracks){mutableStateOf<AiLevel?>(null)}
+    var tones by remember(tracks){mutableStateOf<Map<String,ToneRead>?>(null)}
+    val currentFx by rememberUpdatedState(fx)
+    val flags by rememberUpdatedState(e)
+    DisposableEffect(tracks){onDispose{job?.cancel()}}
+    fun say(user:Boolean,line:String){
+        history.add(user to line)
+        while(history.size>60)history.removeAt(0)
+        if(src!=null)store.edit().putString(key,AiLog(history.toList(),previous).encode()).apply()
+        serial++
+    }
+    if(!visible)return
+    ChatEntry(!busy){open=true}
+    if(!open)return
+    fun close(){job?.cancel();job=null;open=false;proposal=null}
+    fun accept(){
+        val next=proposal?:return
+        if(busy || job!=null)return
+        steps.record(AiStep(AiEdit(fx,e,""),next,command,previous))
+        apply(next.fx,next.switches)
+        previous=command
+        proposal=null
+        say(false,"적용 완료 · $command\n ${steps.size}단계까지 되돌릴 수 있어. 원곡과 보정음을 비교해 봐.")
+    }
+    fun send(raw:String){
+        if(busy||job!=null||raw.isBlank())return
+        val input=raw.trim()
+        say(true,input)
+        text=""
+        if(input in listOf("응","좋아","적용","적용해","네")){
+            if(proposal!=null)accept() else say(false,"먼저 조절할 효과를 골라 줘.")
+            return
+        }
+        if(input in listOf("아니","제안 취소") || (input=="취소"&&proposal!=null)){
+            proposal=null
+            say(false,"제안을 닫았어. 설정은 그대로야.")
+            return
+        }
+        if(input in listOf("왜","왜?","이유","왜 그래?")){
+            val note=proposal?.note?:steps.last?.after?.note
+            say(false,if(note==null)"효과를 골라 주면 바뀔 수치를 설명할게." else note+"\n"+AiConversation.explain(proposal?.let{command}?:previous.orEmpty()))
+            return
+        }
+        proposal=null
+        val count=undoCount(input)
+        if(count!=null){
+            try{
+                val prior=steps.rollback(count,fx,e)
+                apply(prior.before.fx,prior.before.switches)
+                previous=prior.prior
+                say(false,"AI 조정을 ${count}단계 되돌렸어. 남은 단계 ${steps.size}개.")
+            }catch(ex:IllegalArgumentException){say(false,ex.message.orEmpty())}
+            return
+        }
+        if(src==null){say(false,"아래 + 버튼으로 완성곡을 먼저 열어 줘. 원곡 파일은 그대로 두고 설정만 바꿀게.");return}
+        if(input in listOf("원곡","원곡 듣기","보정음","보정음 듣기","비교 청취")){
+            val a=if(input=="비교 청취")!original else input.startsWith("원곡")
+            compare(a);if(!playing)toggle()
+            say(false,if(a)"원곡으로 전환했어." else "현재 보정 설정으로 전환했어.")
+            return
+        }
+        phase="음원 분석 중…"
+        job=scope.launch(start=CoroutineStart.LAZY){
+            try{
+                val weak=input.replace(" ","") in listOf("아까보다약하게","좀약하게","조금약하게","약하게","절반만")
+                val resolved=if(weak) previous.orEmpty() else if(input in listOf("조금 더","좀 더","더") &&
+                    previous?.contains(Regex("먹먹|따로|쨍|풍성|앞으로|튀어|답답|또렷"))==true) previous!! else AiConversation.resolve(input,previous)
+                val engine=model?:withContext(Dispatchers.IO){CommandModel(context.assets.open("model.bin"))}.also{model=it}
+                val request=masterRequest(resolved)
+                val canonical=if(request!=MasterRequest.NONE)"자동 마스터링" else resolved
+                val intent=engine.plan(canonical).singleOrNull()?.intent
+                val full=intent=="auto_master" && request!=MasterRequest.LEVEL
+                if(intent=="auto_master"){
+                    require(!Regex("취소|말고|하지|지마|지 마|않|그대로|빼고|[?？]|\\d").containsMatchIn(resolved)){"최적화 또는 음량만 맞춰줘 중 하나를 입력해 줘."}
+                    require(tracks.voice==null||tracks.bed==null){"먼저 두 트랙을 합친 완성곡을 열어 줘."}
+                    if(full)require(tracks.mix!=null){"전체 최적화는 + 버튼으로 완성곡을 열어 줘."}
+                }
+                val readings=tones?:withContext(Dispatchers.Default){
+                    tracks.available().associate { (label,a)->label to readTone(a) }
+                }.also{tones=it}
+                val custom=if(weak) softer(requireNotNull(steps.last){"이 곡에서 보정을 먼저 적용해 줘."},fx,e)
+                    else if(intent=="auto_master")null else adaptiveEdit(resolved,fx,e,readings)
+                if(custom==null && intent in listOf("auto_master","analyze") && level==null)
+                    level=withContext(Dispatchers.Default){measureAi(src)}
+                val edit=if(full && custom==null){
+                    val input=fx.copy(originalRhythm=OriginalRhythmInputs(tracks.bass,tracks.drums))
+                    val meter=requireNotNull(level)
+                    withContext(Dispatchers.Default){fullMaster(src,fx,e,meter,input){phase=it}}
+                }else{
+                    val base=custom?:proposeAi(engine,canonical,fx,e,level,canBoost)
+                    if(custom!=null||intent=="analyze"||intent=="auto_master"){
+                        val label=tracks.available().firstOrNull()?.first.orEmpty()
+                        base.copy(note=(if(custom==null)"$label 기준 · " else "")+base.note+"\n"+toneSummary(readings))
+                    }else base
+                }
+                ensureActive()
+                require(fx==currentFx&&e==flags){"설정이 바뀌었어. 다시 요청해 줘."}
+                command=resolved
+                proposal=edit.takeIf{it.fx!=fx||it.switches!=e}
+                say(false,edit.note+if(proposal!=null && custom==null && !full)"\n"+AiConversation.explain(resolved) else "")
+            }catch(ex:CancellationException){throw ex}
+            catch(ex:Exception){say(false,ex.message?:"명령을 다시 확인해 줘.")}
+            finally{if(job===coroutineContext[Job])job=null}
+        }
+        job?.start()
+    }
+    Dialog(onDismissRequest={close()},properties=DialogProperties(usePlatformDefaultWidth=false,decorFitsSystemWindows=false)){
+        val window=(LocalView.current.parent as? DialogWindowProvider)?.window
+        SideEffect { window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE) }
+        val focus=LocalFocusManager.current
+        val scroll=rememberScrollState()
+        val typing=WindowInsets.ime.getBottom(LocalDensity.current)>0
+        LaunchedEffect(serial,scroll.maxValue){scroll.scrollTo(scroll.maxValue)}
+        fun submit(){if(text.isNotBlank()){focus.clearFocus();send(text)}}
+        fun loadSong(){focus.clearFocus();proposal=null;openSong()}
+        BoxWithConstraints(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFFE8F0FF),Color(0xFFF7F9FE),Color(0xFFEFF4FF)))).systemBarsPadding().displayCutoutPadding().imePadding()){
+            val small=maxHeight<430.dp || typing
+            val tiny=maxHeight<255.dp
+            val ready=src!=null && !busy
+            Column(Modifier.fillMaxSize().padding(horizontal=16.dp),horizontalAlignment=Alignment.CenterHorizontally){
+                if(!tiny)Row(Modifier.fillMaxWidth().padding(vertical=if(small)2.dp else 12.dp),verticalAlignment=Alignment.CenterVertically){
+                    Robot(if(small)36 else 46)
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)){
+                        Text("SHUBAB AI 3.1",color=ink,fontSize=18.sp,fontWeight=FontWeight.Bold)
+                        if(!small)Row(verticalAlignment=Alignment.CenterVertically){
+                            Box(Modifier.size(7.dp).background(Color(0xFF0BA882),CircleShape))
+                            Text(if(src==null)"  기기 내 분석 · 곡별 대화 저장" else "  "+tracks.available().joinToString(" · "){it.first},color=slate,fontSize=12.sp,maxLines=1)
+                        }
+                    }
+                    IconButton(onClick={close()},modifier=Modifier.semantics{contentDescription="닫기"}){
+                        Glyph("close",slate)
+                    }
+                }
+                if(!small && src!=null)Row(Modifier.fillMaxWidth().background(Color.White,RoundedCornerShape(22.dp)).padding(5.dp),verticalAlignment=Alignment.CenterVertically){
+                    for(a in listOf(true,false)) TextButton(onClick={compare(a)},Modifier.weight(1f),enabled=ready,
+                        colors=ButtonDefaults.textButtonColors(containerColor=if(original==a) Color(0xFFE6EEFF) else Color.Transparent)){
+                        Text(if(a)"원곡" else "보정음",color=if(original==a)blue else slate,fontWeight=FontWeight.SemiBold)
+                    }
+                    Spacer(Modifier.width(5.dp))
+                    Button(toggle,enabled=ready,colors=ButtonDefaults.buttonColors(containerColor=blue),contentPadding=PaddingValues(horizontal=17.dp)){
+                        Glyph(if(playing)"stop" else "play",Color.White,16)
+                        Text(if(playing)"  정지" else "  재생",color=Color.White)
+                    }
+                }
+                Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padding(vertical=12.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
+                    if(!small || history.isEmpty()){
+                        ChatBubble(false,if(src==null)"안녕! 어떤 음악을 다듬어 볼까?\n완성곡을 열면 소리를 분석하고 원하는 효과를 제안할게." else "어떤 소리로 바꾸고 싶어?\n전체 최적화를 누르면 음량, EQ, 타격감과 공간감을 함께 점검해.")
+                        if(src==null)Button({loadSong()},Modifier.padding(start=38.dp),enabled=!busy,colors=ButtonDefaults.buttonColors(containerColor=blue)){
+                            Glyph("plus",Color.White,18)
+                            Text("  완성곡 열기",color=Color.White)
+                        }
+                    }
+                    for((user,line) in history)ChatBubble(user,line)
+                    if(job!=null||busy){
+                        Text(if(busy)"곡 불러오는 중…" else phase,color=blue,fontSize=12.sp)
+                        LinearProgressIndicator(Modifier.fillMaxWidth(),color=blue)
+                    }
+                    if(proposal!=null)Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                        Button({accept()},enabled=!busy&&job==null&&text.isBlank(),colors=ButtonDefaults.buttonColors(containerColor=blue)){Text("보정 적용",color=Color.White)}
+                        ChatChip("이유 보기"){send("왜?")}
+                        ChatChip("취소"){send("제안 취소")}
+                    }
+                }
+                val enabled=!busy&&job==null&&text.isNotBlank()
+                Row(Modifier.fillMaxWidth().padding(vertical=7.dp).background(Color.White,RoundedCornerShape(29.dp))
+                    .border(1.dp,if(typing)blue else Color(0xFFB5C8EC),RoundedCornerShape(29.dp)).padding(5.dp),verticalAlignment=Alignment.CenterVertically){
+                    IconButton({loadSong()},enabled=!busy&&job==null,modifier=Modifier.semantics{contentDescription="완성곡 열기"}){Glyph("plus",blue)}
+                    BasicTextField(value=text,onValueChange={text=it.take(160)},modifier=Modifier.weight(1f).padding(horizontal=3.dp).semantics{contentDescription="음악 요청 입력"},
+                        enabled=job==null,singleLine=true,textStyle=TextStyle(color=ink,fontSize=16.sp),cursorBrush=SolidColor(blue),
+                        keyboardOptions=KeyboardOptions(imeAction=ImeAction.Send),keyboardActions=KeyboardActions(onSend={submit()}),
+                        decorationBox={field->Box(Modifier.fillMaxWidth().heightIn(min=48.dp),contentAlignment=Alignment.CenterStart){
+                            if(text.isEmpty())Text(if(job!=null)"분석 중…" else "원하는 소리를 말해 줘",color=slate,fontSize=14.sp,maxLines=1)
+                            field()
+                        }})
+                    IconButton({submit()},enabled=enabled,modifier=Modifier.background(if(enabled)blue else Color(0xFFDBE7FF),CircleShape).semantics{contentDescription="보내기"}){
+                        Glyph("send",if(enabled)Color.White else blue)
+                    }
+                }
+                if(this@BoxWithConstraints.maxHeight>=170.dp){
+                    val options=listOfNotNull("전체 최적화","음량만 맞춰줘",if(previous!=null)"조금 더" else null,if(steps.size>0)"아까보다 약하게" else null,if(steps.size>0)"방금 효과 취소해" else null,if(steps.size>=3)"세 단계 전으로" else null,"음원 분석","보컬이 먹먹해","베이스가 따로 놀아","소리가 쨍해","풍성하게","보컬을 앞으로","목소리가 튀어","자동 마스터링","베이스 2dB 올려","리버브 10% 올려","치찰음 줄여","보컬 선명하게","드럼 2dB 올려")
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(7.dp)){
+                        for(s in options)ChatChip(s){if(job==null&&!busy){if(src==null)text=s else if(text.isNotBlank())text=(text.trimEnd()+" "+s).take(160) else {focus.clearFocus();send(s)}}}
+                    }
+                    Spacer(Modifier.height(if(small) 2.dp else 14.dp))
+                }
+            }
+        }
+    }
+}
+private val blue=Color(0xFF285DE0)
+private val ink=Color(0xFF132849)
+private val slate=Color(0xFF526789)
+@Composable private fun Glyph(kind:String,tint:Color,side:Int=22){
+    Canvas(Modifier.size(side.dp)){
+        val u=size.width/24f
+        fun line(x:Int,y:Int,a:Int,b:Int)=drawLine(tint,Offset(x*u,y*u),Offset(a*u,b*u),2.2f*u,StrokeCap.Round)
+        when(kind){
+            "plus"->{line(4,12,20,12);line(12,4,12,20)}
+            "close"->{line(5,5,19,19);line(19,5,5,19)}
+            "send"->{line(12,4,12,20);line(5,11,12,4);line(12,4,19,11)}
+            "stop"->drawRoundRect(tint,Offset(4*u,4*u),Size(16*u,16*u),CornerRadius(2*u))
+            "play"->drawPath(Path().apply{moveTo(6*u,3*u);lineTo(21*u,12*u);lineTo(6*u,21*u);close()},tint)
+            else->{line(9,5,16,12);line(16,12,9,19)}
+        }
+    }
+}
+@Composable private fun Robot(side:Int){
+    Canvas(Modifier.size(side.dp)){
+        val u=size.width/48f
+        drawCircle(Brush.linearGradient(listOf(Color(0xFF65AEFF),Color(0xFF3845DC))))
+        drawLine(Color.White,Offset(24*u,10*u),Offset(24*u,17*u),2*u)
+        drawCircle(Color(0xFFA6FFF4),2.5f*u,Offset(24*u,10*u))
+        drawRoundRect(Color.White,Offset(8*u,15*u),Size(32*u,22*u),CornerRadius(10*u))
+        drawRoundRect(ink,Offset(12*u,19*u),Size(24*u,13*u),CornerRadius(7*u))
+        for(i in listOf(19,29))drawLine(Color(0xFF79F2E6),Offset(i*u,24*u),Offset(i*u,27*u),2.8f*u,StrokeCap.Round)
+    }
+}
+@Composable private fun ChatBubble(user:Boolean,line:String){
+    Row(Modifier.fillMaxWidth(),horizontalArrangement=if(user)Arrangement.End else Arrangement.Start){
+        if(!user){Robot(30);Spacer(Modifier.width(8.dp))}
+        Box(Modifier.fillMaxWidth(if(user).86f else .96f),contentAlignment=if(user)Alignment.TopEnd else Alignment.TopStart){
+            Surface(color=if(user)blue else Color.White,shadowElevation=1.dp,shape=RoundedCornerShape(if(user)19.dp else 4.dp,if(user)4.dp else 19.dp,19.dp,19.dp)){
+                Text(line,Modifier.padding(horizontal=15.dp,vertical=12.dp),color=if(user)Color.White else ink,fontSize=15.sp,lineHeight=23.sp)
+            }
+        }
+    }
+}
+@Composable private fun ChatChip(label:String,action:()->Unit){
+    OutlinedButton(onClick=action,border=BorderStroke(1.dp,Color(0xFFCADAF6)),colors=ButtonDefaults.outlinedButtonColors(containerColor=Color.White),contentPadding=PaddingValues(horizontal=14.dp,vertical=6.dp)){
+        Text(label,color=blue,fontSize=13.sp)
+    }
+}
+@Composable private fun ChatEntry(enabled:Boolean,open:()->Unit){
+    Row(Modifier.fillMaxWidth().background(Brush.horizontalGradient(listOf(Color(0xFF203E77),Color(0xFF252D55))),RoundedCornerShape(18.dp))
+        .clickable(enabled=enabled,onClick=open).padding(13.dp),verticalAlignment=Alignment.CenterVertically){
+        Robot(40)
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)){
+            Text("SHUBAB AI 3.1",fontWeight=FontWeight.Bold,color=Color.White,fontSize=16.sp)
+            Text("전체 최적화 · 대화로 음향 조절",color=Color(0xFFC8DEFF),fontSize=13.sp)
+        }
+        Glyph("more",Color.White)
+    }
+}

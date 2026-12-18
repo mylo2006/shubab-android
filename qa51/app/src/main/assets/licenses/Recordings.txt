@@ -1,0 +1,23 @@
+Drums: GMRockKit, (C) 2024 Glen MacArthur / Sebastian Moors.
+https://github.com/hydrogen-music/hydrogen/tree/main/data/drumkits/GMRockKit
+Kit tree fe367bc95105aa12ace6254357b50ec5be105a8b. GPL, see GPL-3 and GMRockKit.xml.
+The ten original unmodified standalone WAV files in assets/kit (Kick, Snare,
+HatClosed Soft/Med/Hard, Ride Med) are their own editable sources. No warranty.
+The three added Soft layers are byte-identical to the corresponding upstream
+files; XML matches Git blob 1292ffd3b7a0370d6e1cc4712bd50c49d4865fdb.
+Only playback processing changes; the WAV files retain GPL-3.0-or-later.
+
+Electric bass: Karoryfer Samples, Swagbass v1.001, CC0 1.0.
+https://github.com/sfzinstruments/karoryfer.swagbass/releases/tag/v1.001
+Notes c, eb, gb, a, octaves 2 through 5, f_rr1. Two-second mono excerpts
+with gain adjustment and end fade. File numbers denote MIDI notes.
+
+Field recordings from Freesound, CC0 1.0. Five-second mono edits of HQ MP3
+renditions, faded and level-adjusted. See CC0-1.0.
+bird.wav: keweldog, https://freesound.org/people/keweldog/sounds/181132/
+whistle.wav: HOrvi64, https://freesound.org/people/HOrvi64/sounds/832320/
+thunder.wav: daveincamas, https://freesound.org/people/daveincamas/sounds/161519/
+
+Acoustic bass: Versilian Studios Chamber Orchestra 2 Community Edition, CC0 1.0
+https://github.com/sgossner/VSCO-2-CE/tree/440300901dfe9275fd84e0b7763af1f8443ae62e/Strings/Solo%20Contrabass/Pizz
+BKCtbss_Pizz_*_v1_rr1.wav, 14 notes. Trimmed, downmixed, normalized, end fade.
