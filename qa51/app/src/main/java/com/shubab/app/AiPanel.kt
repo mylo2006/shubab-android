@@ -30,6 +30,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.*
 import android.graphics.Rect
+import android.app.Activity
+import android.os.Build
 import android.view.ViewTreeObserver
 import androidx.core.view.WindowInsetsCompat
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -240,17 +242,15 @@ internal fun proposeAi(model:CommandModel,text:String,initial:Fx,start:StudioEff
         var fieldFocused by remember { mutableStateOf(false) }
         val visibleOverlap=chatWindowBottomOverlap()
         val imeBottom=WindowInsets.ime.getBottom(density)
-        val safeBottom=WindowInsets.safeDrawing.getBottom(density)
-        val typing=imeBottom>0 || (fieldFocused && visibleOverlap>safeBottom+with(density){48.dp.roundToPx()})
-        // Some keyboards resize the visible frame without delivering matching
-        // Compose insets. Only add the still-uncovered part, not the full IME twice.
-        val extraBottom=with(density){
-            (if(fieldFocused || typing) (visibleOverlap-safeBottom).coerceAtLeast(0) else 0).toDp()
-        }
+        val typing=imeBottom>0 || (fieldFocused && visibleOverlap>with(density){48.dp.roundToPx()})
+        // In the Activity, adjustResize may already end the content above the
+        // keyboard. Pad only the measured intersection with the content, never
+        // the entire IME height on top of the system resize.
+        val extraBottom=with(density){visibleOverlap.toDp()}
         LaunchedEffect(serial,scroll.maxValue,typing){scroll.scrollTo(scroll.maxValue)}
         fun submit(){if(text.isNotBlank()){focus.clearFocus();send(text)}}
         fun loadSong(){focus.clearFocus();proposal=null;openSong()}
-        BoxWithConstraints(Modifier.fillMaxSize().background(Color.White).windowInsetsPadding(WindowInsets.safeDrawing).padding(bottom=extraBottom)){
+        BoxWithConstraints(Modifier.fillMaxSize().background(Color.White).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)).padding(bottom=extraBottom)){
             val small=maxHeight<430.dp || typing
             val tiny=maxHeight<255.dp
             val ready=src!=null && !busy
@@ -336,19 +336,22 @@ private fun chatWindowBottomOverlap():Int {
         val frame=Rect()
         val xy=IntArray(2)
         fun measure() {
-            val root=view.rootView
-            if(root.height<=0)return
-            root.getLocationOnScreen(xy)
-            root.getWindowVisibleDisplayFrame(frame)
-            val compat=WindowInsetsCompat.toWindowInsetsCompat(root.rootWindowInsets ?: run {
-                overlap=(xy[1]+root.height-frame.bottom).coerceIn(0,root.height)
-                return
-            },root)
-            val reported=compat.getInsets(WindowInsetsCompat.Type.ime()).bottom
-            // The visible-frame fallback measures actual overlap with this
-            // window. Restrict it to valid coordinates (not detached sentinels).
-            val covered=if(frame.height()>0)(xy[1]+root.height-frame.bottom).coerceIn(0,root.height) else 0
-            overlap=max(covered,reported)
+            if(view.height<=0)return
+            view.getLocationOnScreen(xy)
+            view.getWindowVisibleDisplayFrame(frame)
+            val contentBottom=xy[1]+view.height
+            var safeBottom=if(frame.height()>0)frame.bottom else contentBottom
+            if(Build.VERSION.SDK_INT>=30) {
+                val activity=view.context as? Activity
+                val native=view.rootWindowInsets
+                if(activity!=null && native!=null) {
+                    val metrics=activity.windowManager.currentWindowMetrics.bounds
+                    val compat=WindowInsetsCompat.toWindowInsetsCompat(native,view)
+                    val bottom=compat.getInsets(WindowInsetsCompat.Type.navigationBars() or WindowInsetsCompat.Type.ime()).bottom
+                    safeBottom=minOf(safeBottom,metrics.bottom-bottom)
+                }
+            }
+            overlap=(contentBottom-safeBottom).coerceIn(0,view.height)
         }
         val listener=ViewTreeObserver.OnGlobalLayoutListener{measure()}
         val tree=view.viewTreeObserver
