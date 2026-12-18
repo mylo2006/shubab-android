@@ -69,7 +69,7 @@ android {
         }
         getByName("release") {
             if (dotHandoff) {
-                ndk { abiFilters += "arm64-v8a" }
+                ndk { abiFilters += if (providers.gradleProperty("coachDeviceCheck").orNull == "true") "x86_64" else "arm64-v8a" }
                 isMinifyEnabled = true
                 proguardFiles(getDefaultProguardFile("proguard-android.txt"), "dot-review-rules.pro")
                 applicationIdSuffix = dotReviewSuffix
