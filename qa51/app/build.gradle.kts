@@ -17,9 +17,9 @@ val voclibTrial = providers.gradleProperty("shubabVoclibTrial").orNull == "true"
 require(!voclibTrial || dotIntegratedQa) { "Voclib experiment must remain a separate integrated QA install." }
 val envelopeTrial = providers.gradleProperty("shubabEnvelopeTrial").orNull == "true"
 require(!envelopeTrial || voclibTrial) { "Envelope pilot requires the isolated voclib trial." }
-val dotReviewSuffix = when { envelopeTrial -> ".ai31chatqa54"; voclibTrial -> ".work181voclibqa43"; dotIntegratedQa -> ".work181followqa42"; dotIsolated -> ".work181reverbqa"; else -> ".work181" }
-val dotReviewLabel = when { envelopeTrial -> "SHUBAB AI 3.1 채팅 검수 QA54"; voclibTrial -> "SHUBAB 보코더 QA43"; dotIntegratedQa -> "SHUBAB 통합 테스트"; dotIsolated -> "SHUBAB 리버브 테스트"; else -> "SHUBAB Work 1.8.1" }
-val dotReviewVersionSuffix = when { envelopeTrial -> "-AI3.1-chat-qa54"; voclibTrial -> "-voclib-qa43"; dotIntegratedQa -> "-follow-qa42"; dotIsolated -> "-reverb-qa40"; else -> "-dot-review" }
+val dotReviewSuffix = when { envelopeTrial -> ".ai31analysisqa55"; voclibTrial -> ".work181voclibqa43"; dotIntegratedQa -> ".work181followqa42"; dotIsolated -> ".work181reverbqa"; else -> ".work181" }
+val dotReviewLabel = when { envelopeTrial -> "SHUBAB AI 3.1 곡 분석 QA55"; voclibTrial -> "SHUBAB 보코더 QA43"; dotIntegratedQa -> "SHUBAB 통합 테스트"; dotIsolated -> "SHUBAB 리버브 테스트"; else -> "SHUBAB Work 1.8.1" }
+val dotReviewVersionSuffix = when { envelopeTrial -> "-AI3.1-song-qa55"; voclibTrial -> "-voclib-qa43"; dotIntegratedQa -> "-follow-qa42"; dotIsolated -> "-reverb-qa40"; else -> "-dot-review" }
 
 
 android {
@@ -31,7 +31,7 @@ android {
         minSdk = 26
         targetSdk = 35
         testInstrumentationRunner = "com.shubab.app.StudioDeviceSmoke"
-        versionCode = when { envelopeTrial -> 54; voclibTrial -> 43; dotIntegratedQa -> 42; dotIsolated -> 40; dotHandoff -> 36; else -> 25 }
+        versionCode = when { envelopeTrial -> 55; voclibTrial -> 43; dotIntegratedQa -> 42; dotIsolated -> 40; dotHandoff -> 36; else -> 25 }
         versionName = if (dotHandoff) "1.8.1" else "1.7.0"
         manifestPlaceholders["shubabLabel"] = "SHUBAB 1.7.0"
         buildConfigField("boolean", "VOCLIB_TRIAL", voclibTrial.toString())
