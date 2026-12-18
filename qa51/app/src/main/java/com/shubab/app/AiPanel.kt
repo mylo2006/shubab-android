@@ -116,9 +116,28 @@ internal fun proposeAi(model:CommandModel,text:String,initial:Fx,start:StudioEff
 
 @Composable internal fun AiPanel(src:AudioData?,canBoost:Boolean,fx:Fx,e:StudioEffects,busy:Boolean,
     playing:Boolean,original:Boolean,toggle:()->Unit,compare:(Boolean)->Unit,openSong:()->Unit,open:Boolean,onClose:()->Unit,tracks:AiTracks,song:String,
-    musicStatus:()->AiMusicStatus,genreUri:Uri?,apply:(Fx,StudioEffects)->Unit){
+    musicStatus:()->AiMusicStatus,genreUri:Uri?,
+    stopSong:()->Unit,previewPositionSeconds:()->Double,openGuideScreen:(String)->Unit,apply:(Fx,StudioEffects)->Unit){
     val context=LocalContext.current
     val scope=rememberCoroutineScope()
+    val previewPlayer=remember(scope){ AudioPlayer(scope) }
+    val inputForVocoder=vocoderInput(tracks.mix!=null,tracks.voice!=null)
+    var previewChoice by remember(tracks){mutableStateOf(false)}
+    var previewPlaying by remember {mutableStateOf(false)}
+    var previewGeneration by remember {mutableIntStateOf(0)}
+    var guideTopic by remember(tracks){mutableStateOf<String?>(null)}
+    fun stopPreview(){
+        previewGeneration++
+        previewPlayer.stop()
+        previewPlaying=false
+    }
+    DisposableEffect(tracks,open){onDispose{previewPlayer.stop()}}
+    LaunchedEffect(previewPlaying,previewGeneration){
+        if(previewPlaying){
+            while(previewPlayer.playing) delay(100)
+            previewPlaying=false
+        }
+    }
     var model by remember {mutableStateOf<CommandModel?>(null)}
     val store=remember { context.getSharedPreferences("shubab_ai3_history",0) }
     val key=remember(song) { java.util.UUID.nameUUIDFromBytes(song.toByteArray()).toString() }
@@ -148,7 +167,7 @@ internal fun proposeAi(model:CommandModel,text:String,initial:Fx,start:StudioEff
         serial++
     }
     if(!open)return
-    fun close(){job?.cancel();job=null;proposal=null;onClose()}
+    fun close(){job?.cancel();job=null;proposal=null;stopPreview();onClose()}
     BackHandler { close() }
     fun accept(){
         val next=proposal?:return
@@ -190,11 +209,53 @@ internal fun proposeAi(model:CommandModel,text:String,initial:Fx,start:StudioEff
         currentCoroutineContext().ensureActive()
         say(false,aiMusicReport(status,genreTag,measured,label))
     }
+    fun startVocoderPreview(){
+        if(busy || job!=null || inputForVocoder==VocoderInput.NONE)return
+        val source=tracks.mix ?: tracks.voice ?: return
+        val bed=tracks.bed
+        val from=vocoderExcerptStart(source,previewPositionSeconds())
+        previewChoice=false
+        stopPreview()
+        stopSong()
+        phase="보코더 미리듣기 준비 중…"
+        job=scope.launch(start=CoroutineStart.LAZY){
+            try {
+                val pair=withContext(Dispatchers.Default){
+                    val excerpt=vocoderExcerpt(source,from)
+                    require(excerpt.frames>0){"재생할 음원이 비어 있어."}
+                    if(inputForVocoder==VocoderInput.MIX){
+                        val model=withContext(Dispatchers.IO){Separation.model(context.cacheDir,{ ensureActive() }) {}}
+                        Separation.split(excerpt,model,context.cacheDir,{ ensureActive() },lowMemory=true)
+                    }else excerpt to bed?.let{vocoderExcerpt(it,from)}
+                }
+                ensureActive()
+                previewPlayer.settings=vocoderPreviewSettings()
+                previewPlayer.seek(0)
+                val generation=previewGeneration
+                previewPlayer.start(pair.first,pair.second){ error ->
+                    scope.launch {
+                        if(previewGeneration==generation){
+                            previewPlaying=false
+                            say(false,"보코더를 재생하지 못했어. $error")
+                        }
+                    }
+                }
+                previewPlaying=previewPlayer.playing
+                if(previewPlaying)say(false,"클래식 보코더로 최대 12초 미리듣기야. 작업 설정과 원곡은 바꾸지 않았어.")
+            }catch(ex:CancellationException){throw ex}
+            catch(_:OutOfMemoryError){say(false,"메모리가 부족해서 미리듣기를 못 만들었어. 보컬 파일만 따로 열어서 다시 해 봐.")}
+            catch(_:Exception){say(false,"보코더 미리듣기를 만들지 못했어. 음원 분리 모델이나 네트워크를 확인하거나, 보컬 파일만 따로 열어 줘.")}
+            finally{if(job===coroutineContext[Job])job=null}
+        }
+        job?.start()
+    }
     fun send(raw:String){
         if(busy||job!=null||raw.isBlank())return
         val input=raw.trim()
         say(true,input)
         text=""
+        previewChoice=false
+        guideTopic=null
         if(input in listOf("응","좋아","적용","적용해","네")){
             if(proposal!=null)accept() else say(false,"먼저 조절할 효과를 골라 줘.")
             return
@@ -216,6 +277,44 @@ internal fun proposeAi(model:CommandModel,text:String,initial:Fx,start:StudioEff
                 else "지금 할 수 있는 일이야. 아래 버튼을 누르면 바로 연결돼. 보정은 적용 버튼을 누르기 전에는 소리를 바꾸지 않아.")
             return
         }
+        if(aiGuideIndex(input)){
+            proposal=null
+            guideTopic="index"
+            say(false,"사용설명서를 기능별로 모아 뒀어. ‘드럼 세팅’, ‘미디 재생이 안 돼’처럼 물어봐도 돼.")
+            return
+        }
+        val guide=aiGuideReply(input,AiGuideState(src!=null,tracks.mix!=null,tracks.voice!=null,tracks.bed!=null,original,e))
+        if(guide?.open==true && !isMusicReportRequest(input)){
+            close();openGuideScreen(guide.topic);return
+        }
+        when(aiNaturalAction(input)){
+            AiNaturalAction.NO_CHANGE -> {proposal=null;stopPreview();say(false,"설정은 바꾸지 않았어.");return}
+            AiNaturalAction.EQ_ADVICE -> {
+                proposal=null
+                guideTopic="eq"
+                say(false,"EQ는 들리는 문제부터 하나씩 잡는 게 좋아.\n• 저음이 웅웅하면 125Hz 주변을 1~2dB 내려 봐.\n• 보컬이 답답하면 200~400Hz를 조금 내려 보고,\n• 쨍하거나 아프면 2~5kHz를 조금 내려 봐.\n원곡과 비슷한 음량에서 비교해. 이건 시작점이고, 자동으로 적용하진 않았어.")
+                return
+            }
+            AiNaturalAction.VOCODER_INFO -> {
+                proposal=null
+                guideTopic="voice"
+                say(false,"보코더는 목소리의 모양을 신스 소리에 입히는 효과야. ‘보코더 미리듣기’라고 하면 원곡과 작업 설정은 그대로 두고 짧게 들어볼 수 있어.")
+                return
+            }
+            AiNaturalAction.VOCODER_PREVIEW -> {
+                proposal=null
+                when(inputForVocoder){
+                    VocoderInput.NONE -> say(false,"보코더는 목소리에 쓰는 효과야. 완성곡을 열거나 곡 열기에서 보컬 파일을 따로 열어 줘.")
+                    VocoderInput.MIX -> {
+                        previewChoice=true
+                        say(false,"완성곡에서 최대 12초만 보컬을 분리해 보코더를 입히고, 원래 반주와 합쳐 들어볼 수 있어. 처음에는 무료 분리 모델(약 67MB)을 내려받을 수 있어. 원곡은 그대로야.")
+                    }
+                    VocoderInput.STEM -> startVocoderPreview()
+                }
+                return
+            }
+            null -> Unit
+        }
         if(isMusicReportRequest(input)){
             val audio=src
             if(audio==null){say(false,"아래 + 버튼으로 분석할 곡을 먼저 열어 줘.");return}
@@ -228,6 +327,9 @@ internal fun proposeAi(model:CommandModel,text:String,initial:Fx,start:StudioEff
             }
             job?.start()
             return
+        }
+        if(guide!=null && input !in listOf("원곡","원곡 듣기","보정음","보정음 듣기","비교 청취")){
+            proposal=null;guideTopic=guide.topic;say(false,guide.text);return
         }
         proposal=null
         val count=undoCount(input)
@@ -243,7 +345,7 @@ internal fun proposeAi(model:CommandModel,text:String,initial:Fx,start:StudioEff
         if(src==null){say(false,"아래 + 버튼으로 완성곡을 먼저 열어 줘. 원곡 파일은 그대로 두고 설정만 바꿀게.");return}
         if(input in listOf("원곡","원곡 듣기","보정음","보정음 듣기","비교 청취")){
             val a=if(input=="비교 청취")!original else input.startsWith("원곡")
-            compare(a);if(!playing)toggle()
+            stopPreview();compare(a);if(!playing)toggle()
             say(false,if(a)"원곡으로 전환했어." else "현재 보정 설정으로 전환했어.")
             return
         }
@@ -291,7 +393,13 @@ internal fun proposeAi(model:CommandModel,text:String,initial:Fx,start:StudioEff
                 proposal=edit.takeIf{it.fx!=fx||it.switches!=e}
                 say(false,edit.note+if(proposal!=null && custom==null && !full)"\n"+AiConversation.explain(resolved) else "")
             }catch(ex:CancellationException){throw ex}
-            catch(ex:Exception){say(false,ex.message?:"명령을 다시 확인해 줘.")}
+            catch(ex:Exception){
+                val message=ex.message
+                if(message==null || message.contains("명령을 확인") || message.contains("아직 연결되지 않은")){
+                    helpOpen=true
+                    say(false,"이 말로 어떤 작업을 할지 아직 모르겠어. 지금 이 곡에 쓸 수 있는 기능을 아래에 열었어.")
+                }else say(false,message)
+            }
             finally{if(job===coroutineContext[Job])job=null}
         }
         job?.start()
@@ -312,7 +420,7 @@ internal fun proposeAi(model:CommandModel,text:String,initial:Fx,start:StudioEff
         val extraBottom=with(density){visibleOverlap.toDp()}
         LaunchedEffect(serial,scroll.maxValue,typing){scroll.scrollTo(scroll.maxValue)}
         fun submit(){if(text.isNotBlank()){focus.clearFocus();send(text)}}
-        fun loadSong(){focus.clearFocus();proposal=null;helpOpen=false;openSong()}
+        fun loadSong(){focus.clearFocus();stopPreview();proposal=null;helpOpen=false;openSong()}
         BoxWithConstraints(Modifier.fillMaxSize().background(Color.White).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)).padding(bottom=extraBottom)){
             val small=maxHeight<430.dp || typing
             val tiny=maxHeight<255.dp
@@ -333,14 +441,14 @@ internal fun proposeAi(model:CommandModel,text:String,initial:Fx,start:StudioEff
                     }
                 }
                 if(!small && src!=null)Row(Modifier.fillMaxWidth().background(Color(0xFFF3F5F7),RoundedCornerShape(22.dp)).padding(5.dp),verticalAlignment=Alignment.CenterVertically){
-                    for(a in listOf(true,false)) TextButton(onClick={compare(a)},Modifier.weight(1f),enabled=ready,
+                    for(a in listOf(true,false)) TextButton(onClick={stopPreview();compare(a)},Modifier.weight(1f),enabled=ready,
                         colors=ButtonDefaults.textButtonColors(containerColor=if(original==a) Color(0xFFE9F4FA) else Color.Transparent)){
                         Text(if(a)"원곡" else "보정음",color=if(original==a)blue else slate,fontWeight=FontWeight.SemiBold)
                     }
                     Spacer(Modifier.width(5.dp))
-                    Button(toggle,enabled=ready,colors=ButtonDefaults.buttonColors(containerColor=blue),contentPadding=PaddingValues(horizontal=17.dp)){
-                        Glyph(if(playing)"stop" else "play",Color.White,16)
-                        Text(if(playing)"  정지" else "  재생",color=Color.White)
+                    Button({if(previewPlaying)stopPreview() else toggle()},enabled=ready&&job==null,colors=ButtonDefaults.buttonColors(containerColor=blue),contentPadding=PaddingValues(horizontal=17.dp)){
+                        Glyph(if(playing||previewPlaying)"stop" else "play",Color.White,16)
+                        Text(if(playing||previewPlaying)"  정지" else "  재생",color=Color.White)
                     }
                 }
                 Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padding(vertical=if(small)6.dp else 12.dp)
@@ -357,9 +465,19 @@ internal fun proposeAi(model:CommandModel,text:String,initial:Fx,start:StudioEff
                         Text(if(busy)"곡 불러오는 중…" else phase,color=blue,fontSize=12.sp)
                         LinearProgressIndicator(Modifier.fillMaxWidth(),color=blue)
                     }
+                    guideTopic?.let{id->
+                        if(id=="index")ChatChip("전체 사용설명서 열기"){close();openGuideScreen("index")}
+                        else Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(7.dp)){
+                            ChatChip("설정 화면 열기"){close();openGuideScreen(id)}
+                            ChatChip("자세한 사용법"){close();openGuideScreen("manual:"+id)}
+                        }
+                    }
+                    if(helpOpen)ChatChip("전체 사용설명서"){send("사용설명서")}
+                    if(previewChoice)Button({startVocoderPreview()},enabled=!busy&&job==null){Text("보컬 분리하고 미리듣기")}
+                    if(previewPlaying)ChatChip("보코더 미리듣기 정지"){stopPreview()}
                     if(helpOpen) AiAvailableActions(
                         groups=aiHelpGroups(src!=null,tracks.mix!=null,canBoost,proposal!=null,steps.size>0,
-                            canLevel=tracks.voice==null||tracks.bed==null),
+                            canLevel=tracks.voice==null||tracks.bed==null,canVocode=inputForVocoder!=VocoderInput.NONE),
                         enabled=!busy&&job==null,onDismiss={helpOpen=false}
                     ){ action->
                         if(action.command=="완성곡 열기") loadSong()

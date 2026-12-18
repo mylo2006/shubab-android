@@ -67,6 +67,13 @@ internal fun effectDescription(label: String): String? = help[label] ?: when (la
     else -> null
 }
 
+internal fun aiEffectLabel(q:String):Pair<String,String>? {
+    val aliases=listOf("목소리 뭉개기","번짐 정도","겹침 정도","부드러운 잔향","울림 정도","음량 차이 줄이기",
+        "효과 믹스","보컬 볼륨","목소리 음량","반주 볼륨","반주 음량")
+    val label=(help.keys+aliases).filter{aiCompact(it).length>=3 && aiCompact(it) in q}.maxByOrNull{aiCompact(it).length}?:return null
+    return effectDescription(label)?.let{label to it}
+}
+
 @Composable
 internal fun HelpButton(title: String, description: String) {
     var show by remember { mutableStateOf(false) }
