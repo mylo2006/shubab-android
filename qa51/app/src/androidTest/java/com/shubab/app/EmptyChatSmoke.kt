@@ -32,7 +32,10 @@ internal object EmptyChatSmoke {
             repeat(3) { round ->
                 click("SHUBAB AI 3.1")
                 find("음악 요청 입력")
-                if(round<2)click("닫기")
+                if(round<2){
+                    click("닫기")
+                    ui.waitForIdle(250,10_000)
+                }
             }
             b.putString("stream","EMPTY_CHAT_ENTRY_PASS\n")
             result=Activity.RESULT_OK
