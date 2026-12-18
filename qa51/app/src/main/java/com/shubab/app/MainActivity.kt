@@ -1032,6 +1032,34 @@ class MainActivity : ComponentActivity() {
         var postCard by rememberSaveable { mutableIntStateOf(0) }
         var eqTarget by rememberSaveable { mutableStateOf(EqTarget.MASTER) }
         var toolsOpen by rememberSaveable { mutableStateOf(false) }
+        var aiChatOpen by rememberSaveable { mutableStateOf(false) }
+        DisposableEffect(aiChatOpen) {
+            if(!aiChatOpen) return@DisposableEffect onDispose { }
+            @Suppress("DEPRECATION")
+            val bars=WindowCompat.getInsetsController(window,window.decorView)
+            val oldStatusLight=bars.isAppearanceLightStatusBars
+            val oldNavLight=bars.isAppearanceLightNavigationBars
+            @Suppress("DEPRECATION") val oldStatusColor=window.statusBarColor
+            @Suppress("DEPRECATION") val oldNavColor=window.navigationBarColor
+            bars.isAppearanceLightStatusBars=true
+            bars.isAppearanceLightNavigationBars=true
+            if(Build.VERSION.SDK_INT<35) {
+                @Suppress("DEPRECATION")
+                window.statusBarColor=android.graphics.Color.WHITE
+                @Suppress("DEPRECATION")
+                window.navigationBarColor=android.graphics.Color.WHITE
+            }
+            onDispose {
+                bars.isAppearanceLightStatusBars=oldStatusLight
+                bars.isAppearanceLightNavigationBars=oldNavLight
+                if(Build.VERSION.SDK_INT<35){
+                    @Suppress("DEPRECATION")
+                    window.statusBarColor=oldStatusColor
+                    @Suppress("DEPRECATION")
+                    window.navigationBarColor=oldNavColor
+                }
+            }
+        }
         var importChoiceOpen by rememberSaveable { mutableStateOf(false) }
         var loopStart by remember(current,backing) { mutableStateOf<Int?>(null) }
         var loopEnd by remember(current,backing) { mutableStateOf<Int?>(null) }
@@ -1125,7 +1153,7 @@ class MainActivity : ComponentActivity() {
             change(initialSettings(),recordManual=false)
         }
         MaterialTheme(colorScheme=StudioColors, typography=StudioTypography) {
-            Surface(Modifier.fillMaxSize()) {
+            if (!aiChatOpen) Surface(Modifier.fillMaxSize()) {
                 BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding()) {
                     val pinVocoder = maxHeight >= 710.dp && androidx.compose.ui.platform.LocalDensity.current.fontScale <= 1.3f
                     val compact = maxHeight < 430.dp
@@ -1193,11 +1221,7 @@ class MainActivity : ComponentActivity() {
                                 },
                             )
                             }
-                            AiPanel(originalMix ?: vocal ?: backing,boostSource!=null,fx,effects,busy,playing,originalComparison,::togglePlay,::compare,{openMix.launch(types)},
-                                selectedTab==null, AiTracks(originalMix,vocal.takeIf { originalMix==null },backing,boostStem(true)?.audio,boostStem(false)?.audio),
-                                listOf(originalMix!=null,vocalUri,backingUri).joinToString("\u0000")){ next, flags ->
-                                        compare(false); effects=flags; change(next,recordManual=false)
-                                    }
+                            if (selectedTab==null) ChatEntry(!busy){aiChatOpen=true}
                             if (!editingVocoder) sourceInfo()
                             if (selectedTab != null && !editingVocoder) GuideEntry {
                                 guideScreen = guideIdFor(selectedTab)
@@ -1688,6 +1712,12 @@ class MainActivity : ComponentActivity() {
                             files={ toolsOpen=true }, export={ exportChoices=true })
                     }
                 }
+            }
+            AiPanel(originalMix ?: vocal ?: backing,boostSource!=null,fx,effects,busy,playing,originalComparison,
+                ::togglePlay,::compare,{openMix.launch(types)},aiChatOpen,{aiChatOpen=false},
+                AiTracks(originalMix,vocal.takeIf { originalMix==null },backing,boostStem(true)?.audio,boostStem(false)?.audio),
+                listOf(originalMix!=null,vocalUri,backingUri).joinToString("\u0000")){ next, flags ->
+                compare(false); effects=flags; change(next,recordManual=false)
             }
             if (importChoiceOpen) StudioDialog(onDismissRequest={importChoiceOpen=false},
                 title={ Text(LocalStudioLanguage.current.primary("어떤 음원을 열까요?","What are you opening?")) },
