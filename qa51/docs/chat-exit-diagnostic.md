@@ -1,0 +1,6 @@
+# QA58 Android AI chat exit diagnostics
+This is a diagnostic update, not a verified Samsung crash fix. The reported QA57 path is a full app exit after opening AI chat with no song loaded. QA57's identical executable DEX and resources opened the same empty chat on API29 x86_64. An official API37 x86_64 test image was prepared, but this cloud host did not reach application installation on that image. The real Samsung/ARM crash stack is still missing.
+
+The AI pane and preview player initialize only when used. Recoverable window-insets snapshot and system-bar transition exceptions fall back locally rather than taking down the UI. The narrow uncaught-exception recorder is armed only for AI entry/use; it records the exception class and up to six code locations from the app and its UI stack (no exception messages, source filenames, chat text, or audio references). Android's previous exit classifications are consulted for this app only. No telemetry is uploaded. The user can choose “AI 오류 정보 복사” from Home to copy a short local report.
+
+QA58 uses the same application ID and signing identity as QA57, with version code 58. It is intended as an in-place update. QA55 is a separate app and remains untouched. The shubabDiagBothAbis option is for testing the same release DEX across arm64 and x86_64.

@@ -120,7 +120,7 @@ internal fun proposeAi(model:CommandModel,text:String,initial:Fx,start:StudioEff
     stopSong:()->Unit,previewPositionSeconds:()->Double,openGuideScreen:(String)->Unit,apply:(Fx,StudioEffects)->Unit){
     val context=LocalContext.current
     val scope=rememberCoroutineScope()
-    val previewPlayer=remember(scope){ AudioPlayer(scope) }
+    val preview=remember(scope){ lazy { AudioPlayer(scope) } }
     val inputForVocoder=vocoderInput(tracks.mix!=null,tracks.voice!=null)
     var previewChoice by remember(tracks){mutableStateOf(false)}
     var previewPlaying by remember {mutableStateOf(false)}
@@ -128,13 +128,13 @@ internal fun proposeAi(model:CommandModel,text:String,initial:Fx,start:StudioEff
     var guideTopic by remember(tracks){mutableStateOf<String?>(null)}
     fun stopPreview(){
         previewGeneration++
-        previewPlayer.stop()
+        if(preview.isInitialized())preview.value.stop()
         previewPlaying=false
     }
-    DisposableEffect(tracks,open){onDispose{previewPlayer.stop()}}
+    DisposableEffect(tracks,open){onDispose{if(preview.isInitialized())preview.value.stop()}}
     LaunchedEffect(previewPlaying,previewGeneration){
         if(previewPlaying){
-            while(previewPlayer.playing) delay(100)
+            while(preview.value.playing) delay(100)
             previewPlaying=false
         }
     }
@@ -229,10 +229,10 @@ internal fun proposeAi(model:CommandModel,text:String,initial:Fx,start:StudioEff
                     }else excerpt to bed?.let{vocoderExcerpt(it,from)}
                 }
                 ensureActive()
-                previewPlayer.settings=vocoderPreviewSettings()
-                previewPlayer.seek(0)
+                preview.value.settings=vocoderPreviewSettings()
+                preview.value.seek(0)
                 val generation=previewGeneration
-                previewPlayer.start(pair.first,pair.second){ error ->
+                preview.value.start(pair.first,pair.second){ error ->
                     scope.launch {
                         if(previewGeneration==generation){
                             previewPlaying=false
@@ -240,7 +240,7 @@ internal fun proposeAi(model:CommandModel,text:String,initial:Fx,start:StudioEff
                         }
                     }
                 }
-                previewPlaying=previewPlayer.playing
+                previewPlaying=preview.value.playing
                 if(previewPlaying)say(false,"클래식 보코더로 최대 12초 미리듣기야. 작업 설정과 원곡은 바꾸지 않았어.")
             }catch(ex:CancellationException){throw ex}
             catch(_:OutOfMemoryError){say(false,"메모리가 부족해서 미리듣기를 못 만들었어. 보컬 파일만 따로 열어서 다시 해 봐.")}
@@ -542,11 +542,19 @@ private fun chatWindowBottomOverlap():Int {
             }
             overlap=(contentBottom-safeBottom).coerceIn(0,view.height)
         }
-        val listener=ViewTreeObserver.OnGlobalLayoutListener{measure()}
+        fun safeMeasure() {
+            try { measure() }
+            catch(e:IllegalStateException){AiExitDiagnostics.recoverableUiError("insets snapshot",e)}
+            catch(e:IllegalArgumentException){AiExitDiagnostics.recoverableUiError("insets snapshot",e)}
+        }
+        val listener=ViewTreeObserver.OnGlobalLayoutListener{safeMeasure()}
         val tree=view.viewTreeObserver
-        tree.addOnGlobalLayoutListener(listener)
-        measure()
-        onDispose{if(tree.isAlive)tree.removeOnGlobalLayoutListener(listener)}
+        if(tree.isAlive)tree.addOnGlobalLayoutListener(listener)
+        safeMeasure()
+        onDispose{
+            if(tree.isAlive)tree.removeOnGlobalLayoutListener(listener)
+            else view.viewTreeObserver.takeIf{it.isAlive}?.removeOnGlobalLayoutListener(listener)
+        }
     }
     return overlap
 }
