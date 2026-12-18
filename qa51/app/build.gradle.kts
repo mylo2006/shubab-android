@@ -8,6 +8,7 @@ val dotReview = providers.gradleProperty("shubabDotReview").orNull == "true"
 // The Work review signing key is not part of the handoff. Use a separate app ID
 // for the Dot review rather than making the existing installation's signature invalid.
 val dotHandoff = providers.gradleProperty("shubabDotHandoff").orNull == "true"
+val diagBothAbis = providers.gradleProperty("shubabDiagBothAbis").orNull == "true"
 val dotEmulator = providers.gradleProperty("shubabDotEmulator").orNull == "true"
 val dotIsolated = providers.gradleProperty("shubabDotIsolated").orNull == "true"
 require(!dotIsolated || dotHandoff) { "Isolated install is limited to the handoff review build." }
@@ -18,8 +19,8 @@ require(!voclibTrial || dotIntegratedQa) { "Voclib experiment must remain a sepa
 val envelopeTrial = providers.gradleProperty("shubabEnvelopeTrial").orNull == "true"
 require(!envelopeTrial || voclibTrial) { "Envelope pilot requires the isolated voclib trial." }
 val dotReviewSuffix = when { envelopeTrial -> ".ai31guideqa57"; voclibTrial -> ".work181voclibqa43"; dotIntegratedQa -> ".work181followqa42"; dotIsolated -> ".work181reverbqa"; else -> ".work181" }
-val dotReviewLabel = when { envelopeTrial -> "SHUBAB AI 3.1 사용법 QA57"; voclibTrial -> "SHUBAB 보코더 QA43"; dotIntegratedQa -> "SHUBAB 통합 테스트"; dotIsolated -> "SHUBAB 리버브 테스트"; else -> "SHUBAB Work 1.8.1" }
-val dotReviewVersionSuffix = when { envelopeTrial -> "-AI3.1-guide-qa57"; voclibTrial -> "-voclib-qa43"; dotIntegratedQa -> "-follow-qa42"; dotIsolated -> "-reverb-qa40"; else -> "-dot-review" }
+val dotReviewLabel = when { envelopeTrial -> "SHUBAB AI 3.1 채팅 진단 QA58"; voclibTrial -> "SHUBAB 보코더 QA43"; dotIntegratedQa -> "SHUBAB 통합 테스트"; dotIsolated -> "SHUBAB 리버브 테스트"; else -> "SHUBAB Work 1.8.1" }
+val dotReviewVersionSuffix = when { envelopeTrial -> "-AI3.1-chatdiag-qa58"; voclibTrial -> "-voclib-qa43"; dotIntegratedQa -> "-follow-qa42"; dotIsolated -> "-reverb-qa40"; else -> "-dot-review" }
 
 
 android {
@@ -31,7 +32,7 @@ android {
         minSdk = 26
         targetSdk = 35
         testInstrumentationRunner = "com.shubab.app.StudioDeviceSmoke"
-        versionCode = when { envelopeTrial -> 57; voclibTrial -> 43; dotIntegratedQa -> 42; dotIsolated -> 40; dotHandoff -> 36; else -> 25 }
+        versionCode = when { envelopeTrial -> 58; voclibTrial -> 43; dotIntegratedQa -> 42; dotIsolated -> 40; dotHandoff -> 36; else -> 25 }
         versionName = if (dotHandoff) "1.8.1" else "1.7.0"
         manifestPlaceholders["shubabLabel"] = "SHUBAB 1.7.0"
         buildConfigField("boolean", "VOCLIB_TRIAL", voclibTrial.toString())
@@ -69,7 +70,7 @@ android {
         }
         getByName("release") {
             if (dotHandoff) {
-                ndk { abiFilters += "arm64-v8a" }
+                ndk { abiFilters += "arm64-v8a"; if(diagBothAbis)abiFilters += "x86_64" }
                 isMinifyEnabled = true
                 proguardFiles(getDefaultProguardFile("proguard-android.txt"), "dot-review-rules.pro")
                 applicationIdSuffix = dotReviewSuffix

@@ -225,6 +225,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        AiExitDiagnostics.install(applicationContext)
         WindowCompat.getInsetsController(window,window.decorView).isAppearanceLightStatusBars = false
         player = AudioPlayer(lifecycleScope).also { it.settings = effects.applyTo(fx) }
         midiPlayer = AudioPlayer(lifecycleScope).also { it.settings = Fx(bypass = true) }
@@ -1040,14 +1041,23 @@ class MainActivity : ComponentActivity() {
         var aiChatOpen by rememberSaveable { mutableStateOf(false) }
         DisposableEffect(aiChatOpen) {
             if(!aiChatOpen) return@DisposableEffect onDispose { }
+            AiExitDiagnostics.enter()
             @Suppress("DEPRECATION")
-            val bars=WindowCompat.getInsetsController(window,window.decorView)
-            val oldStatusLight=bars.isAppearanceLightStatusBars
-            val oldNavLight=bars.isAppearanceLightNavigationBars
-            @Suppress("DEPRECATION") val oldStatusColor=window.statusBarColor
-            @Suppress("DEPRECATION") val oldNavColor=window.navigationBarColor
-            bars.isAppearanceLightStatusBars=true
-            bars.isAppearanceLightNavigationBars=true
+            val oldStatusColor=window.statusBarColor
+            @Suppress("DEPRECATION")
+            val oldNavColor=window.navigationBarColor
+            val restoreBars=runCatching {
+                val controller=WindowCompat.getInsetsController(window,window.decorView)
+                val statusWasLight=controller.isAppearanceLightStatusBars
+                val navWasLight=controller.isAppearanceLightNavigationBars
+                controller.isAppearanceLightStatusBars=true
+                controller.isAppearanceLightNavigationBars=true
+                val restore:()->Unit={
+                    controller.isAppearanceLightStatusBars=statusWasLight
+                    controller.isAppearanceLightNavigationBars=navWasLight
+                }
+                restore
+            }.onFailure{ if(it is RuntimeException) AiExitDiagnostics.recoverableUiError("system bar entry",it) }.getOrNull()
             if(Build.VERSION.SDK_INT<35) {
                 @Suppress("DEPRECATION")
                 window.statusBarColor=android.graphics.Color.WHITE
@@ -1055,15 +1065,19 @@ class MainActivity : ComponentActivity() {
                 window.navigationBarColor=android.graphics.Color.WHITE
             }
             onDispose {
-                bars.isAppearanceLightStatusBars=oldStatusLight
-                bars.isAppearanceLightNavigationBars=oldNavLight
-                if(Build.VERSION.SDK_INT<35){
+                AiExitDiagnostics.leave()
+                runCatching { restoreBars?.invoke() }
+                if(Build.VERSION.SDK_INT<35) {
                     @Suppress("DEPRECATION")
                     window.statusBarColor=oldStatusColor
                     @Suppress("DEPRECATION")
                     window.navigationBarColor=oldNavColor
                 }
             }
+        }
+        var aiExitReport by remember{mutableStateOf<String?>(null)}
+        LaunchedEffect(aiChatOpen){
+            if(!aiChatOpen) aiExitReport=withContext(Dispatchers.IO){ AiExitDiagnostics.read(applicationContext) }
         }
         var importChoiceOpen by rememberSaveable { mutableStateOf(false) }
         var loopStart by remember(current,backing) { mutableStateOf<Int?>(null) }
@@ -1226,7 +1240,16 @@ class MainActivity : ComponentActivity() {
                                 },
                             )
                             }
-                            if (selectedTab==null) ChatEntry(!busy){aiChatOpen=true}
+                            if (selectedTab==null) {
+                                ChatEntry(!busy){AiExitDiagnostics.enter();aiChatOpen=true}
+                                aiExitReport?.let { report ->
+                                    TextButton(onClick={
+                                        getSystemService(android.content.ClipboardManager::class.java)
+                                            ?.setPrimaryClip(android.content.ClipData.newPlainText("SHUBAB AI 오류 정보",report))
+                                        status="AI 오류 정보 복사됨"
+                                    }) { Text("AI 오류 정보 복사") }
+                                }
+                            }
                             if (!editingVocoder) sourceInfo()
                             if (selectedTab != null && !editingVocoder) GuideEntry {
                                 guideScreen = guideIdFor(selectedTab)
@@ -1718,7 +1741,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
-            AiPanel(originalMix ?: vocal ?: backing,boostSource!=null,fx,effects,busy,playing,originalComparison,
+            if (aiChatOpen) AiPanel(originalMix ?: vocal ?: backing,boostSource!=null,fx,effects,busy,playing,originalComparison,
                 ::togglePlay,::compare,{openMix.launch(types)},aiChatOpen,{aiChatOpen=false},
                 AiTracks(originalMix,vocal.takeIf { originalMix==null },backing,boostStem(true)?.audio,boostStem(false)?.audio),
                 listOf(originalMix!=null,vocalUri,backingUri).joinToString("\u0000"),
