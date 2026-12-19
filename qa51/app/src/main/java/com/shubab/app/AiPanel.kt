@@ -12,8 +12,6 @@ import kotlin.math.*
 import kotlinx.coroutines.*
 import shubab.ai.CommandModel
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.Alignment
@@ -32,10 +30,13 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.*
 import android.graphics.Rect
+import android.app.Activity
+import android.os.Build
 import android.view.ViewTreeObserver
 import androidx.core.view.WindowInsetsCompat
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.activity.compose.BackHandler
 
 internal data class AiEdit(val fx:Fx,val switches:StudioEffects,val note:String)
 private fun fmt(x:Number)="%.1f".format(java.util.Locale.ROOT,x.toDouble())
@@ -111,14 +112,13 @@ internal fun proposeAi(model:CommandModel,text:String,initial:Fx,start:StudioEff
 }
 
 @Composable internal fun AiPanel(src:AudioData?,canBoost:Boolean,fx:Fx,e:StudioEffects,busy:Boolean,
-    playing:Boolean,original:Boolean,toggle:()->Unit,compare:(Boolean)->Unit,openSong:()->Unit,visible:Boolean,tracks:AiTracks,song:String,apply:(Fx,StudioEffects)->Unit){
+    playing:Boolean,original:Boolean,toggle:()->Unit,compare:(Boolean)->Unit,openSong:()->Unit,open:Boolean,onClose:()->Unit,tracks:AiTracks,song:String,apply:(Fx,StudioEffects)->Unit){
     val context=LocalContext.current
     val scope=rememberCoroutineScope()
     var model by remember {mutableStateOf<CommandModel?>(null)}
     val store=remember { context.getSharedPreferences("shubab_ai3_history",0) }
     val key=remember(song) { java.util.UUID.nameUUIDFromBytes(song.toByteArray()).toString() }
     val saved=remember(key,src) { AiLog.decode(if(src==null)null else store.getString(key,null)) }
-    var open by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     var text by rememberSaveable(key,src == null){mutableStateOf("")}
     val history=remember(key,src){mutableStateListOf<Pair<Boolean,String>>().also{it.addAll(saved.lines)}}
     var previous by remember(key,src){mutableStateOf(saved.previous)}
@@ -139,10 +139,9 @@ internal fun proposeAi(model:CommandModel,text:String,initial:Fx,start:StudioEff
         if(src!=null)store.edit().putString(key,AiLog(history.toList(),previous).encode()).apply()
         serial++
     }
-    if(!visible)return
-    ChatEntry(!busy){open=true}
     if(!open)return
-    fun close(){job?.cancel();job=null;open=false;proposal=null}
+    fun close(){job?.cancel();job=null;proposal=null;onClose()}
+    BackHandler { close() }
     fun accept(){
         val next=proposal?:return
         if(busy || job!=null)return
@@ -234,27 +233,24 @@ internal fun proposeAi(model:CommandModel,text:String,initial:Fx,start:StudioEff
         }
         job?.start()
     }
-    Dialog(onDismissRequest={close()},properties=DialogProperties(usePlatformDefaultWidth=false,decorFitsSystemWindows=false)){
-        // Let Compose configure its dialog per Android version: resize on older
-        // versions, IME insets on newer ones. Forcing resize on all versions can
-        // leave the dialog laid out below the IME.
+    // Use the main Activity window, not a full-screen Dialog. Some device
+    // themes let a dialog extend below the Activity's navigation bar.
+    Box(Modifier.fillMaxSize()) {
         val density=LocalDensity.current
         val focus=LocalFocusManager.current
         val scroll=rememberScrollState()
         var fieldFocused by remember { mutableStateOf(false) }
-        val visibleOverlap=dialogBottomOverlap()
+        val visibleOverlap=chatWindowBottomOverlap()
         val imeBottom=WindowInsets.ime.getBottom(density)
-        val safeBottom=WindowInsets.safeDrawing.getBottom(density)
-        val typing=imeBottom>0 || (fieldFocused && visibleOverlap>safeBottom+with(density){48.dp.roundToPx()})
-        // Some keyboards resize the visible frame without delivering matching
-        // Compose insets. Only add the still-uncovered part, not the full IME twice.
-        val extraBottom=with(density){
-            (if(fieldFocused || typing) (visibleOverlap-safeBottom).coerceAtLeast(0) else 0).toDp()
-        }
+        val typing=imeBottom>0 || (fieldFocused && visibleOverlap>with(density){48.dp.roundToPx()})
+        // In the Activity, adjustResize may already end the content above the
+        // keyboard. Pad only the measured intersection with the content, never
+        // the entire IME height on top of the system resize.
+        val extraBottom=with(density){visibleOverlap.toDp()}
         LaunchedEffect(serial,scroll.maxValue,typing){scroll.scrollTo(scroll.maxValue)}
         fun submit(){if(text.isNotBlank()){focus.clearFocus();send(text)}}
         fun loadSong(){focus.clearFocus();proposal=null;openSong()}
-        BoxWithConstraints(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFFE8F0FF),Color(0xFFF7F9FE),Color(0xFFEFF4FF)))).windowInsetsPadding(WindowInsets.safeDrawing).padding(bottom=extraBottom)){
+        BoxWithConstraints(Modifier.fillMaxSize().background(Color.White).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)).padding(bottom=extraBottom)){
             val small=maxHeight<430.dp || typing
             val tiny=maxHeight<255.dp
             val ready=src!=null && !busy
@@ -273,9 +269,9 @@ internal fun proposeAi(model:CommandModel,text:String,initial:Fx,start:StudioEff
                         Glyph("close",slate)
                     }
                 }
-                if(!small && src!=null)Row(Modifier.fillMaxWidth().background(Color.White,RoundedCornerShape(22.dp)).padding(5.dp),verticalAlignment=Alignment.CenterVertically){
+                if(!small && src!=null)Row(Modifier.fillMaxWidth().background(Color(0xFFF3F5F7),RoundedCornerShape(22.dp)).padding(5.dp),verticalAlignment=Alignment.CenterVertically){
                     for(a in listOf(true,false)) TextButton(onClick={compare(a)},Modifier.weight(1f),enabled=ready,
-                        colors=ButtonDefaults.textButtonColors(containerColor=if(original==a) Color(0xFFE6EEFF) else Color.Transparent)){
+                        colors=ButtonDefaults.textButtonColors(containerColor=if(original==a) Color(0xFFE9F4FA) else Color.Transparent)){
                         Text(if(a)"원곡" else "보정음",color=if(original==a)blue else slate,fontWeight=FontWeight.SemiBold)
                     }
                     Spacer(Modifier.width(5.dp))
@@ -314,7 +310,7 @@ internal fun proposeAi(model:CommandModel,text:String,initial:Fx,start:StudioEff
                 val enabled=!busy&&job==null&&text.isNotBlank()
                 Row(Modifier.fillMaxWidth().padding(top=if(small)2.dp else 7.dp,bottom=if(small)3.dp else 10.dp)
                     .background(Color.White,RoundedCornerShape(29.dp))
-                    .border(1.dp,if(typing)blue else Color(0xFFB5C8EC),RoundedCornerShape(29.dp)).padding(5.dp),verticalAlignment=Alignment.CenterVertically){
+                    .border(1.dp,if(typing)Color(0xFFA1D1E7) else Color(0xFFE0E4E8),RoundedCornerShape(29.dp)).padding(5.dp),verticalAlignment=Alignment.CenterVertically){
                     IconButton({loadSong()},enabled=!busy&&job==null,modifier=Modifier.semantics{contentDescription="완성곡 열기"}){Glyph("plus",blue)}
                     BasicTextField(value=text,onValueChange={text=it.take(160)},modifier=Modifier.weight(1f).padding(horizontal=3.dp)
                         .onFocusChanged{fieldFocused=it.isFocused}.semantics{contentDescription="음악 요청 입력"},
@@ -324,7 +320,7 @@ internal fun proposeAi(model:CommandModel,text:String,initial:Fx,start:StudioEff
                             if(text.isEmpty())Text(if(job!=null)"분석 중…" else "원하는 소리를 말해 줘",color=slate,fontSize=14.sp,maxLines=1)
                             field()
                         }})
-                    IconButton({submit()},enabled=enabled,modifier=Modifier.background(if(enabled)blue else Color(0xFFDBE7FF),CircleShape).semantics{contentDescription="보내기"}){
+                    IconButton({submit()},enabled=enabled,modifier=Modifier.background(if(enabled)blue else Color(0xFFEDF2F5),CircleShape).semantics{contentDescription="보내기"}){
                         Glyph("send",if(enabled)Color.White else blue)
                     }
                 }
@@ -333,26 +329,29 @@ internal fun proposeAi(model:CommandModel,text:String,initial:Fx,start:StudioEff
     }
 }
 @Composable
-private fun dialogBottomOverlap():Int {
+private fun chatWindowBottomOverlap():Int {
     val view=LocalView.current
     var overlap by remember(view){mutableIntStateOf(0)}
     DisposableEffect(view) {
         val frame=Rect()
         val xy=IntArray(2)
         fun measure() {
-            val root=view.rootView
-            if(root.height<=0)return
-            root.getLocationOnScreen(xy)
-            root.getWindowVisibleDisplayFrame(frame)
-            val compat=WindowInsetsCompat.toWindowInsetsCompat(root.rootWindowInsets ?: run {
-                overlap=(xy[1]+root.height-frame.bottom).coerceIn(0,root.height)
-                return
-            },root)
-            val reported=compat.getInsets(WindowInsetsCompat.Type.ime()).bottom
-            // The visible-frame fallback measures actual overlap with this
-            // window. Restrict it to valid coordinates (not detached sentinels).
-            val covered=if(frame.height()>0)(xy[1]+root.height-frame.bottom).coerceIn(0,root.height) else 0
-            overlap=max(covered,reported)
+            if(view.height<=0)return
+            view.getLocationOnScreen(xy)
+            view.getWindowVisibleDisplayFrame(frame)
+            val contentBottom=xy[1]+view.height
+            var safeBottom=if(frame.height()>0)frame.bottom else contentBottom
+            if(Build.VERSION.SDK_INT>=30) {
+                val activity=view.context as? Activity
+                val native=view.rootWindowInsets
+                if(activity!=null && native!=null) {
+                    val metrics=activity.windowManager.currentWindowMetrics.bounds
+                    val compat=WindowInsetsCompat.toWindowInsetsCompat(native,view)
+                    val bottom=compat.getInsets(WindowInsetsCompat.Type.navigationBars() or WindowInsetsCompat.Type.ime()).bottom
+                    safeBottom=minOf(safeBottom,metrics.bottom-bottom)
+                }
+            }
+            overlap=(contentBottom-safeBottom).coerceIn(0,view.height)
         }
         val listener=ViewTreeObserver.OnGlobalLayoutListener{measure()}
         val tree=view.viewTreeObserver
@@ -363,9 +362,9 @@ private fun dialogBottomOverlap():Int {
     return overlap
 }
 
-private val blue=Color(0xFF285DE0)
-private val ink=Color(0xFF132849)
-private val slate=Color(0xFF526789)
+private val blue=Color(0xFF0076AE)
+private val ink=Color(0xFF20252B)
+private val slate=Color(0xFF59636D)
 @Composable private fun Glyph(kind:String,tint:Color,side:Int=22){
     Canvas(Modifier.size(side.dp)){
         val u=size.width/24f
@@ -393,20 +392,19 @@ private val slate=Color(0xFF526789)
 }
 @Composable private fun ChatBubble(user:Boolean,line:String){
     Row(Modifier.fillMaxWidth(),horizontalArrangement=if(user)Arrangement.End else Arrangement.Start){
-        if(!user){Robot(30);Spacer(Modifier.width(8.dp))}
-        Box(Modifier.fillMaxWidth(if(user).86f else .96f),contentAlignment=if(user)Alignment.TopEnd else Alignment.TopStart){
-            Surface(color=if(user)blue else Color.White,shadowElevation=1.dp,shape=RoundedCornerShape(if(user)19.dp else 4.dp,if(user)4.dp else 19.dp,19.dp,19.dp)){
-                Text(line,Modifier.padding(horizontal=15.dp,vertical=12.dp),color=if(user)Color.White else ink,fontSize=15.sp,lineHeight=23.sp)
+        Box(Modifier.fillMaxWidth(if(user).83f else .90f),contentAlignment=if(user)Alignment.TopEnd else Alignment.TopStart){
+            Surface(color=if(user)blue else Color(0xFFF0F2F4),shape=RoundedCornerShape(22.dp)){
+                Text(line,Modifier.padding(horizontal=15.dp,vertical=11.dp),color=if(user)Color.White else ink,fontSize=15.sp,lineHeight=22.sp)
             }
         }
     }
 }
 @Composable private fun ChatChip(label:String,action:()->Unit){
-    OutlinedButton(onClick=action,border=BorderStroke(1.dp,Color(0xFFCADAF6)),colors=ButtonDefaults.outlinedButtonColors(containerColor=Color.White),contentPadding=PaddingValues(horizontal=14.dp,vertical=6.dp)){
+    OutlinedButton(onClick=action,border=BorderStroke(1.dp,Color(0xFFE5E9ED)),colors=ButtonDefaults.outlinedButtonColors(containerColor=Color(0xFFF7F9FA)),contentPadding=PaddingValues(horizontal=14.dp,vertical=6.dp)){
         Text(label,color=blue,fontSize=13.sp)
     }
 }
-@Composable private fun ChatEntry(enabled:Boolean,open:()->Unit){
+@Composable internal fun ChatEntry(enabled:Boolean,open:()->Unit){
     Row(Modifier.fillMaxWidth().background(Brush.horizontalGradient(listOf(Color(0xFF203E77),Color(0xFF252D55))),RoundedCornerShape(18.dp))
         .clickable(enabled=enabled,onClick=open).padding(13.dp),verticalAlignment=Alignment.CenterVertically){
         Robot(40)
