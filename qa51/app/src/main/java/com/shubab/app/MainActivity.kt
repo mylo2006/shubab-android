@@ -64,8 +64,42 @@ class MainActivity : ComponentActivity() {
     private var savedStems by mutableStateOf<SavedStems?>(null)
     private var stemFolder by mutableStateOf<Uri?>(null)
     private data class PendingExport(val vocal: AudioData, val backing: AudioData?, val fx: Fx,
-                                     val spec: ExportSpec, val peak: Float)
+                                     val spec: ExportSpec, val peak: Float, val gain: Float)
+    private data class ExportRequest(val vocal: AudioData, val backing: AudioData?, val fx: Fx,
+                                     val spec: ExportSpec, val name: String, val folder: Uri?)
+    private data class ExportNotice(val title: String, val stage: String, val reason: String, val solution: String)
     private var pendingExport: PendingExport? = null
+    private var exportNotice by mutableStateOf<ExportNotice?>(null)
+    private var peakRetry by mutableStateOf<ExportRequest?>(null)
+    private fun closeExportNotice() { exportNotice=null; peakRetry=null }
+
+    private fun reportExportFailure(stage: String, reason: String, retry: ExportRequest? = null) {
+        val detail = reason.ifBlank { "알 수 없는 저장 오류" }
+        val solution = when {
+            retry != null -> "안전 보정 후 저장을 누르면 베이스·드럼과 편집 설정은 유지하고, 최종 파일의 출력만 피크 초과를 막는 데 필요한 만큼 낮춥니다."
+            detail.contains("피크") || detail.contains("클리핑") -> "음질 메뉴의 출력 음량을 조금 낮추거나 과한 음량 제한을 켠 후 다시 저장해 주세요."
+            detail.contains("분석") || detail.contains("감지") || detail.contains("스템") -> "원곡 분석이 끝날 때까지 기다리거나, 필요한 스템을 불러온 뒤 다시 저장해 주세요."
+            detail.contains("MP3") && detail.contains("kHz") -> "저장 형식에서 샘플레이트 44.1 kHz 또는 48 kHz를 선택해 주세요."
+            detail.contains("메모리") -> "다른 앱을 닫고 다시 저장해 주세요. 이전 편집 설정은 그대로 남아 있습니다."
+            detail.contains("다른 작업") -> "진행 중인 작업이 끝난 후 다시 저장해 주세요."
+            detail.contains("음원 데이터") || detail.contains("곡이 바뀌") -> "현재 곡을 다시 불러온 후 저장해 주세요."
+            detail.contains("저장 준비") -> "곡을 다시 선택하거나 현재 프로젝트를 복원하고 저장을 다시 시도해 주세요."
+            detail.contains("PCM") -> "현재 음향 효과의 값이 비정상입니다. 최근 추가한 효과를 확인하고 다시 저장해 주세요."
+            stage.contains("폴더") || stage.contains("파일") || stage.contains("저장 위치") ||
+                detail.contains("권한") || detail.contains("permission",true) || detail.contains("ENOSPC",true) ->
+                "파일 메뉴에서 최종 저장 폴더를 다시 지정하고, 저장 공간과 권한을 확인해 주세요."
+            else -> "표시된 원인을 확인한 뒤 다시 저장해 주세요. 실패가 반복되면 이 팝업을 화면 캡처해 주세요."
+        }
+        peakRetry=retry
+        exportNotice=ExportNotice("완성곡 저장 실패",stage,detail,solution)
+        status="저장 실패 · $detail"
+    }
+
+    private fun reportExportError(stage: String, error: Throwable, retry: ExportRequest? = null) {
+        val detail = if (error is OutOfMemoryError) "메모리 부족"
+            else error.message ?: error.javaClass.simpleName
+        reportExportFailure(stage,detail,retry)
+    }
     private var originalComparison by mutableStateOf(false)
     private var result by mutableStateOf<MusicResult?>(null)
     private fun initialSettings() = Fx(bypass=true,backing=1f,sourceManual=emptySet(),
@@ -165,6 +199,7 @@ class MainActivity : ComponentActivity() {
             player.compareOriginal=false
             importedMidi=null
             pendingExport=null
+            closeExportNotice()
             pendingScore=null
             clipUndo.clear(); clipRedo.clear(); clipHistoryVersion++
             updateEffects(StudioEffects())
@@ -311,8 +346,12 @@ class MainActivity : ComponentActivity() {
         clipHistoryVersion++
     }
 
-    private fun task(label: String, stopPlayback: Boolean = true, work: suspend CoroutineScope.() -> String) {
-        if (busy) return
+    private fun task(label: String, stopPlayback: Boolean = true, onFailure: ((Throwable)->Unit)? = null,
+                     work: suspend CoroutineScope.() -> String) {
+        if (busy) {
+            onFailure?.invoke(IllegalStateException("다른 작업을 처리 중입니다."))
+            return
+        }
         if (stopPlayback) {
             player.stop()
             midiPlayer.stop()
@@ -326,8 +365,10 @@ class MainActivity : ComponentActivity() {
                 status = "취소됨"
             } catch (e: OutOfMemoryError) {
                 status = "메모리 부족"
+                onFailure?.invoke(e)
             } catch (e: Exception) {
                 status = "오류: ${e.message ?: e.javaClass.simpleName}"
+                onFailure?.invoke(e)
             } finally {
                 localBusy = false
             }
@@ -515,7 +556,7 @@ class MainActivity : ComponentActivity() {
         try {
             withContext(Dispatchers.IO) {
                 requireNotNull(contentResolver.openOutputStream(uri, "wt")).use { stream ->
-                    encodeMix(stream, pending.vocal, pending.backing, pending.fx, pending.spec) { ensureActive() }
+                    encodeMixWithGain(stream, pending.vocal, pending.backing, pending.fx, pending.spec, pending.gain) { ensureActive() }
                 }
             }
         } catch (failure: Throwable) {
@@ -526,6 +567,14 @@ class MainActivity : ComponentActivity() {
         savedExport = saved
         exportStorage.remember(saved)
         val db = if (pending.peak > 0) "%.1f dBFS".format(20*log10(pending.peak)) else "−∞ dBFS"
+        if (pending.gain < 1f) {
+            val correction = "%.2f dB".format(20*log10(pending.gain))
+            peakRetry=null
+            exportNotice=ExportNotice("안전 보정 저장 완료","최종 파일",
+                "${saved.path}\n출력 보정: $correction · $db",
+                "베이스·드럼 강화 및 모든 프로젝트 편집 설정은 그대로 유지됩니다. 파일 출력에만 보정이 적용되었습니다.")
+            return "저장 완료 · ${saved.path} · $db · 출력 보정 $correction"
+        }
         return "저장 완료 · ${saved.path} · $db"
     }
 
@@ -763,19 +812,63 @@ class MainActivity : ComponentActivity() {
                 exportFolder = tree
                 exportStorage.selectedFolder = tree
                 status = "최종 저장 폴더 · ${stemStorage.path(tree)}"
-            }.onFailure { status = "폴더 권한 오류: ${it.message}" }
+            }.onFailure { reportExportError("저장 폴더 선택",it) }
         }
         val saveAudio = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
             val pending = pendingExport
             pendingExport = null
             val uri = result.data?.data
-            if (result.resultCode == Activity.RESULT_OK && pending != null && uri != null) task("오디오 저장 중") {
-                saveExport(uri, null, pending)
-            }
+            if (result.resultCode == Activity.RESULT_OK) {
+                if (pending == null || uri == null) {
+                    reportExportFailure("저장 위치 선택","저장 준비 정보 또는 저장 위치가 사라졌습니다.")
+                } else task("오디오 저장 중", onFailure={ reportExportError("파일 저장",it) }) {
+                    saveExport(uri, null, pending)
+                }
+            } else status="저장 위치 선택이 취소되었습니다."
         }
         var exportChoices by remember { mutableStateOf(false) }
         var guideScreen by rememberSaveable { mutableStateOf<String?>(null) }
         var supportOpen by rememberSaveable { mutableStateOf(false) }
+
+        fun launchAudioExport(request: ExportRequest, repairPeak: Boolean = false) {
+            // Never save an old or unintentionally replaced song on a retry.
+            val sameSource = if (vocal != null) request.vocal === vocal && request.backing === backing
+                else backing != null && request.backing === backing && request.vocal.frames == 0
+            if (!sameSource) {
+                reportExportFailure("내보내기 전 확인","곡이 바뀌어 저장을 계속할 수 없습니다.")
+                return
+            }
+            var stage = "출력 피크 검사"
+            task("클리핑 검사",onFailure={ error ->
+                pendingExport=null
+                reportExportError(stage,error,if (error is ExportPeakExceeded && !repairPeak) request else null)
+            }) {
+                val checked = withContext(Dispatchers.Default) {
+                    prepareExport(request.vocal,request.backing,request.fx,request.spec,repairPeak) { ensureActive() }
+                }
+                val pending = PendingExport(request.vocal,request.backing,request.fx,request.spec,checked.peak,checked.gain)
+                val folder = request.folder
+                if (folder != null) {
+                    stage="저장 폴더 및 파일 생성"
+                    status="오디오 저장 중"
+                    val uri = withContext(Dispatchers.IO) {
+                        exportStorage.create(folder,request.spec.format.mime,request.name)
+                    }
+                    stage="파일 저장"
+                    saveExport(uri,folder,pending)
+                } else {
+                    stage="저장 위치 선택"
+                    pendingExport = pending
+                    saveAudio.launch(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = request.spec.format.mime
+                        putExtra(Intent.EXTRA_TITLE,request.name)
+                        stemFolder?.let { putExtra(DocumentsContract.EXTRA_INITIAL_URI,it) }
+                    })
+                    "저장 위치 선택"
+                }
+            }
+        }
         if (exportChoices) ExportDialog(mixTitle, vocal != null, backing != null,
             songSpeed=songPlaybackSpeed(fx.songSpeed),
             showHelp = { guideScreen = "export" }, close = { exportChoices = false }) { spec, name ->
@@ -791,25 +884,36 @@ class MainActivity : ComponentActivity() {
                     if (boostState(bass)==StemBoostState.ANALYZING) "원곡 강화 분석 중이에요. 분석이 끝난 뒤 저장해 주세요."
                     else "원곡 강화 스템이 없어요. 스템을 열거나 해당 강화를 끈 뒤 저장해 주세요."
                 }
-            if(issue!=null) status=issue
-            else if (source != null) task("클리핑 검사") {
-                val peak = withContext(Dispatchers.Default) { checkExport(source, other, settings, spec) { ensureActive() } }
-                val pending = PendingExport(source, other, settings, spec, peak)
-                if (folder != null) {
-                    val uri = withContext(Dispatchers.IO) { exportStorage.create(folder, spec.format.mime, name) }
-                    saveExport(uri, folder, pending)
-                } else {
-                    pendingExport = pending
-                    saveAudio.launch(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
-                        addCategory(Intent.CATEGORY_OPENABLE)
-                        type = spec.format.mime
-                        putExtra(Intent.EXTRA_TITLE,name)
-                        // The system picker can change this starting folder.
-                        stemFolder?.let { putExtra(DocumentsContract.EXTRA_INITIAL_URI,it) }
-                    })
-                    "저장 위치 선택"
+            if (issue != null) reportExportFailure("내보내기 전 확인",issue)
+            else if (source == null) reportExportFailure("내보내기 전 확인","저장할 음원 데이터가 없습니다.")
+            else launchAudioExport(ExportRequest(source,other,settings,spec,name,folder))
+        }
+        exportNotice?.let { notice ->
+            val retry = peakRetry
+            AlertDialog(
+                onDismissRequest = ::closeExportNotice,
+                title = { Text(notice.title, color = if (notice.title.contains("실패")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary) },
+                text = {
+                    Column(Modifier.heightIn(max = 350.dp).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text(notice.stage,style=MaterialTheme.typography.labelLarge)
+                        Text(if (notice.title.contains("실패")) "실패 원인" else "저장 결과",style=MaterialTheme.typography.titleSmall)
+                        Text(notice.reason,style=MaterialTheme.typography.bodyLarge)
+                        Text(if (notice.title.contains("실패")) "해결 방법" else "안내",style=MaterialTheme.typography.titleSmall)
+                        Text(notice.solution,style=MaterialTheme.typography.bodyMedium)
+                    }
+                },
+                confirmButton = {
+                    if (retry != null) Button(onClick={
+                        closeExportNotice()
+                        launchAudioExport(retry,true)
+                    }) { Text("안전 보정 후 저장") }
+                    else Button(onClick=::closeExportNotice) { Text("확인") }
+                },
+                dismissButton = {
+                    if (retry != null) TextButton(onClick=::closeExportNotice) { Text("닫기") }
                 }
-            }
+            )
         }
         val openInstrument = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             if (uri != null) task("악기 멜로디 분석 중") {
