@@ -75,11 +75,12 @@ class MainActivity : ComponentActivity() {
 
     private fun reportExportFailure(stage: String, reason: String, retry: ExportRequest? = null) {
         val detail = reason.ifBlank { "알 수 없는 저장 오류" }
+        val gainPath = "직접 조절: 상단 전문가 → 음질(Audio Quality) → 화면 맨 아래 출력 음량(Output Gain) → 현재 값에서 1~2 dB 낮추기 → 하단 저장.\n출력 음량 바로 위에 과한 음량 제한(Limiter)이 있습니다. 휴대폰 볼륨이 아닙니다."
         val solution = when {
-            retry != null -> "안전 보정 후 저장을 누르면 베이스·드럼과 편집 설정은 유지하고, 최종 파일의 출력만 피크 초과를 막는 데 필요한 만큼 낮춥니다."
-            detail.contains("피크") || detail.contains("클리핑") -> "음질 메뉴의 출력 음량을 조금 낮추거나 과한 음량 제한을 켠 후 다시 저장해 주세요."
+            retry != null -> "안전 보정 후 저장을 누르면 베이스·드럼과 편집 설정은 유지하고, 최종 파일의 출력만 피크 초과를 막는 데 필요한 만큼 낮춥니다.\n\n$gainPath"
+            detail.contains("피크") || detail.contains("클리핑") -> gainPath
             detail.contains("분석") || detail.contains("감지") || detail.contains("스템") -> "원곡 분석이 끝날 때까지 기다리거나, 필요한 스템을 불러온 뒤 다시 저장해 주세요."
-            detail.contains("MP3") && detail.contains("kHz") -> "저장 형식에서 샘플레이트 44.1 kHz 또는 48 kHz를 선택해 주세요."
+            detail.contains("MP3") && detail.contains("kHz") -> "하단 저장 → 오디오 내보내기 → 샘플레이트에서 44.1 kHz 또는 48 kHz를 선택해 주세요."
             detail.contains("메모리") -> "다른 앱을 닫고 다시 저장해 주세요. 이전 편집 설정은 그대로 남아 있습니다."
             detail.contains("다른 작업") -> "진행 중인 작업이 끝난 후 다시 저장해 주세요."
             detail.contains("음원 데이터") || detail.contains("곡이 바뀌") -> "현재 곡을 다시 불러온 후 저장해 주세요."
@@ -87,7 +88,7 @@ class MainActivity : ComponentActivity() {
             detail.contains("PCM") -> "현재 음향 효과의 값이 비정상입니다. 최근 추가한 효과를 확인하고 다시 저장해 주세요."
             stage.contains("폴더") || stage.contains("파일") || stage.contains("저장 위치") ||
                 detail.contains("권한") || detail.contains("permission",true) || detail.contains("ENOSPC",true) ->
-                "파일 메뉴에서 최종 저장 폴더를 다시 지정하고, 저장 공간과 권한을 확인해 주세요."
+                "하단 파일 → 저장 설정 → 최종 저장 폴더 지정에서 폴더를 다시 선택하세요. 저장 공간과 권한도 확인해 주세요."
             else -> "표시된 원인을 확인한 뒤 다시 저장해 주세요. 실패가 반복되면 이 팝업을 화면 캡처해 주세요."
         }
         peakRetry=retry
@@ -888,33 +889,6 @@ class MainActivity : ComponentActivity() {
             else if (source == null) reportExportFailure("내보내기 전 확인","저장할 음원 데이터가 없습니다.")
             else launchAudioExport(ExportRequest(source,other,settings,spec,name,folder))
         }
-        exportNotice?.let { notice ->
-            val retry = peakRetry
-            AlertDialog(
-                onDismissRequest = ::closeExportNotice,
-                title = { Text(notice.title, color = if (notice.title.contains("실패")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary) },
-                text = {
-                    Column(Modifier.heightIn(max = 350.dp).verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text(notice.stage,style=MaterialTheme.typography.labelLarge)
-                        Text(if (notice.title.contains("실패")) "실패 원인" else "저장 결과",style=MaterialTheme.typography.titleSmall)
-                        Text(notice.reason,style=MaterialTheme.typography.bodyLarge)
-                        Text(if (notice.title.contains("실패")) "해결 방법" else "안내",style=MaterialTheme.typography.titleSmall)
-                        Text(notice.solution,style=MaterialTheme.typography.bodyMedium)
-                    }
-                },
-                confirmButton = {
-                    if (retry != null) Button(onClick={
-                        closeExportNotice()
-                        launchAudioExport(retry,true)
-                    }) { Text("안전 보정 후 저장") }
-                    else Button(onClick=::closeExportNotice) { Text("확인") }
-                },
-                dismissButton = {
-                    if (retry != null) TextButton(onClick=::closeExportNotice) { Text("닫기") }
-                }
-            )
-        }
         val openInstrument = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             if (uri != null) task("악기 멜로디 분석 중") {
                 val audio = read(uri)
@@ -1004,6 +978,43 @@ class MainActivity : ComponentActivity() {
         val contentScroll = rememberScrollState()
         val homeScrollScope = rememberCoroutineScope()
         var tab by rememberSaveable { mutableStateOf<WorkTab?>(null) }
+        var gainJumpRequest by remember { mutableIntStateOf(0) }
+        var gainJumpHandled by remember { mutableIntStateOf(0) }
+        exportNotice?.let { notice ->
+            val retry = peakRetry
+            val canAdjustGain = notice.title.contains("실패") &&
+                (retry != null || notice.reason.contains("피크") || notice.reason.contains("클리핑"))
+            AlertDialog(
+                onDismissRequest = ::closeExportNotice,
+                title = { Text(notice.title, color = if (notice.title.contains("실패")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary) },
+                text = {
+                    Column(Modifier.heightIn(max = 350.dp).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text(notice.stage,style=MaterialTheme.typography.labelLarge)
+                        Text(if (notice.title.contains("실패")) "실패 원인" else "저장 결과",style=MaterialTheme.typography.titleSmall)
+                        Text(notice.reason,style=MaterialTheme.typography.bodyLarge)
+                        Text(if (notice.title.contains("실패")) "해결 방법" else "안내",style=MaterialTheme.typography.titleSmall)
+                        Text(notice.solution,style=MaterialTheme.typography.bodyMedium)
+                        if (canAdjustGain) OutlinedButton(onClick={
+                            closeExportNotice()
+                            expert=true
+                            tab=WorkTab.SOUND
+                            gainJumpRequest++
+                        },modifier=Modifier.fillMaxWidth()) { Text("출력 음량 직접 조절") }
+                    }
+                },
+                confirmButton = {
+                    if (retry != null) Button(onClick={
+                        closeExportNotice()
+                        launchAudioExport(retry,true)
+                    }) { Text("안전 보정 후 저장") }
+                    else Button(onClick=::closeExportNotice) { Text("확인") }
+                },
+                dismissButton = {
+                    if (retry != null) TextButton(onClick=::closeExportNotice) { Text("닫기") }
+                }
+            )
+        }
         var splitOpen by rememberSaveable { mutableStateOf(false) }
         var lowMemory by rememberSaveable { mutableStateOf(false) }
         val notificationPermission=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
@@ -1220,7 +1231,15 @@ class MainActivity : ComponentActivity() {
             }
         }
         LaunchedEffect(selectedTab) { if (selectedTab != WorkTab.VOICE) vocoderOpen = false }
-        LaunchedEffect(selectedTab, editingVocoder, vocoderPage, vocoderSlot) { contentScroll.scrollTo(0) }
+        LaunchedEffect(selectedTab, editingVocoder, vocoderPage, vocoderSlot, gainJumpRequest) {
+            if (selectedTab == WorkTab.SOUND && gainJumpRequest != gainJumpHandled) {
+                // Let the Quality page recompose and measure before scrolling to Output Gain.
+                withFrameNanos { }
+                withFrameNanos { }
+                contentScroll.scrollTo(contentScroll.maxValue)
+                gainJumpHandled=gainJumpRequest
+            } else contentScroll.scrollTo(0)
+        }
         fun backFromVoice() {
             if (vocoderPage != 0) vocoderPage = 0 else vocoderOpen = false
         }
