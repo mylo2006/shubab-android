@@ -24,11 +24,11 @@ jobs:
       - name: Run export regression tests and compile
         working-directory: qa51
         run: |
-          gradle --no-daemon -PshubabDotHandoff=true -PshubabDotIsolated=true -PshubabDotIntegratedQa=true -PshubabVoclibTrial=true -PshubabEnvelopeTrial=true -PshubabQa61Standalone=true :app:testDebugUnitTest --tests '*ExportPeakAuditTest' :app:assembleDebug
+          gradle --no-daemon -PshubabDotHandoff=true -PshubabDotIsolated=true -PshubabDotIntegratedQa=true -PshubabVoclibTrial=true -PshubabEnvelopeTrial=true -PshubabQa61Standalone=true :app:testDebugUnitTest --tests '*ExportPeakAuditTest' :app:assembleRelease
       - name: Verify standalone APK
         working-directory: qa51
         run: |
-          APK=$(find app/build/outputs/apk/debug -name '*.apk' | head -n1)
+          APK=$(find app/build/outputs/apk/release -name '*.apk' | head -n1)
           test -f "$APK"
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$APK"
           "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$APK" | head -n 8
