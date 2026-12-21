@@ -25,6 +25,7 @@ class StudioDeviceSmoke : Instrumentation() {
 
     override fun onStart() {
         if (only == "aiEmptyChat") { EmptyChatSmoke.run(this); return }
+        if (only == "aiHarshChat") { HarshDevice.run(this); return }
         if (only == "recheckMidiHandler") { RecheckMidiDevice.run(this); return }
         if (only == "followReferenceMidiTempo") { FollowReferenceDeviceTest.run(this); return }
         val beatFormat=only
