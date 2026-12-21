@@ -17,10 +17,12 @@ require(!dotIntegratedQa || dotIsolated) { "Integrated QA requires an isolated r
 val voclibTrial = providers.gradleProperty("shubabVoclibTrial").orNull == "true"
 require(!voclibTrial || dotIntegratedQa) { "Voclib experiment must remain a separate integrated QA install." }
 val envelopeTrial = providers.gradleProperty("shubabEnvelopeTrial").orNull == "true"
+val qa61Standalone = providers.gradleProperty("shubabQa61Standalone").orNull == "true"
+require(!qa61Standalone || envelopeTrial) { "QA61 standalone requires the integrated envelope pilot." }
 require(!envelopeTrial || voclibTrial) { "Envelope pilot requires the isolated voclib trial." }
-val dotReviewSuffix = when { envelopeTrial -> ".ai31guideqa57"; voclibTrial -> ".work181voclibqa43"; dotIntegratedQa -> ".work181followqa42"; dotIsolated -> ".work181reverbqa"; else -> ".work181" }
-val dotReviewLabel = when { envelopeTrial -> "SHUBAB AI 3.1 채팅 호환 QA59"; voclibTrial -> "SHUBAB 보코더 QA43"; dotIntegratedQa -> "SHUBAB 통합 테스트"; dotIsolated -> "SHUBAB 리버브 테스트"; else -> "SHUBAB Work 1.8.1" }
-val dotReviewVersionSuffix = when { envelopeTrial -> "-AI3.1-chatcompat-qa59"; voclibTrial -> "-voclib-qa43"; dotIntegratedQa -> "-follow-qa42"; dotIsolated -> "-reverb-qa40"; else -> "-dot-review" }
+val dotReviewSuffix = when { qa61Standalone -> ".ai31exportqa61test"; envelopeTrial -> ".ai31guideqa57"; voclibTrial -> ".work181voclibqa43"; dotIntegratedQa -> ".work181followqa42"; dotIsolated -> ".work181reverbqa"; else -> ".work181" }
+val dotReviewLabel = when { qa61Standalone -> "SHUBAB QA61 별도 테스트"; envelopeTrial -> "SHUBAB AI 3.1 내보내기 QA61"; voclibTrial -> "SHUBAB 보코더 QA43"; dotIntegratedQa -> "SHUBAB 통합 테스트"; dotIsolated -> "SHUBAB 리버브 테스트"; else -> "SHUBAB Work 1.8.1" }
+val dotReviewVersionSuffix = when { qa61Standalone -> "-AI3.1-export-qa61-standalone"; envelopeTrial -> "-AI3.1-export-qa61"; voclibTrial -> "-voclib-qa43"; dotIntegratedQa -> "-follow-qa42"; dotIsolated -> "-reverb-qa40"; else -> "-dot-review" }
 
 
 android {
@@ -32,7 +34,7 @@ android {
         minSdk = 26
         targetSdk = 35
         testInstrumentationRunner = "com.shubab.app.StudioDeviceSmoke"
-        versionCode = when { envelopeTrial -> 59; voclibTrial -> 43; dotIntegratedQa -> 42; dotIsolated -> 40; dotHandoff -> 36; else -> 25 }
+        versionCode = when { envelopeTrial -> 61; voclibTrial -> 43; dotIntegratedQa -> 42; dotIsolated -> 40; dotHandoff -> 36; else -> 25 }
         versionName = if (dotHandoff) "1.8.1" else "1.7.0"
         manifestPlaceholders["shubabLabel"] = "SHUBAB 1.7.0"
         buildConfigField("boolean", "VOCLIB_TRIAL", voclibTrial.toString())
