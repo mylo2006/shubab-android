@@ -1864,7 +1864,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
-            if (aiChatOpen) AiPanel(originalMix ?: vocal ?: backing,boostSource!=null,fx,effects,busy,playing,originalComparison,
+            if (aiChatOpen) AiPanel(ChatHost(originalMix ?: vocal ?: backing,boostSource!=null,fx,effects,busy,playing,originalComparison,
                 ::togglePlay,::compare,{openMix.launch(types)},aiChatOpen,{aiChatOpen=false},
                 AiTracks(originalMix,vocal.takeIf { originalMix==null },backing,boostStem(true)?.audio,boostStem(false)?.audio),
                 listOf(originalMix!=null,vocalUri,backingUri).joinToString("\u0000"),
@@ -1897,9 +1897,9 @@ class MainActivity : ComponentActivity() {
                             if(target==null)guideScreen=id else tab=target
                         }
                     }
-                }){ next, flags ->
+                },renderPlan=::renderSettings){ next, flags ->
                 compare(false); effects=flags; change(next,recordManual=false)
-            }
+            })
             if (importChoiceOpen) StudioDialog(onDismissRequest={importChoiceOpen=false},
                 title={ Text(LocalStudioLanguage.current.primary("어떤 음원을 열까요?","What are you opening?")) },
                 text={
