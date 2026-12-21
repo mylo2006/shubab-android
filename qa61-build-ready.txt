@@ -1,0 +1,1 @@
+QA61 isolated test candidate: QA60 AI retained; export failure popup, gain navigation and explicit peak-safe retry. This is a separate package, not an in-place update.
