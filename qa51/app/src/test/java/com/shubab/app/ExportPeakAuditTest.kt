@@ -99,4 +99,39 @@ class ExportPeakAuditTest {
         val atTail=ExportPeakAudit(1).also{it.accept(end.copyOfRange(0,39),39);it.accept(end.copyOfRange(39,40),1)}
         assertTrue(atTail.finish()>1.0)
     }
+
+    @Test fun explicitPeakRepairPreservesWaveformAndKeepsProjectsUnchanged() {
+        val strict = assertThrows(ExportPeakExceeded::class.java) {
+            prepareExport(dry,null,boosted,standard,false){}
+        }
+        assertTrue(strict.message.orEmpty().contains("dBTP"))
+        val repaired = prepareExport(dry,null,boosted,standard,true){}
+        assertTrue(repaired.gain in 0f..1f && repaired.gain < 1f)
+        assertTrue(repaired.peak < 1f)
+
+        fun samples(bytes: ByteArray): Pair<Int,FloatArray> {
+            val wav=java.nio.ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            assertEquals("data",bytes.copyOfRange(48,52).toString(Charsets.US_ASCII))
+            val channels=wav.getShort(22).toInt()
+            wav.position(56)
+            return channels to FloatArray(wav.remaining()/4){wav.float}
+        }
+        val uncorrected=java.io.ByteArrayOutputStream()
+        encodeMix(uncorrected,dry,null,boosted,standard){}
+        val corrected=java.io.ByteArrayOutputStream()
+        encodeMixWithGain(corrected,dry,null,boosted,standard,repaired.gain){}
+        val (channels,source)=samples(uncorrected.toByteArray())
+        val (savedChannels,output)=samples(corrected.toByteArray())
+        assertEquals(channels,savedChannels)
+        assertEquals(source.size,output.size)
+        assertTrue(output.isNotEmpty())
+        for(i in source.indices) assertEquals(source[i]*repaired.gain,output[i],1e-6f)
+        val peak=ExportPeakAudit(channels).also { it.accept(output,output.size/channels) }.finish()
+        assertTrue(peak < 1.0)
+        assertTrue(peak <= 10.0.pow(-1.0/20.0)+1e-5)
+        assertEquals(6f,boosted.originalBoost.drumsDb,0f)
+        // A clean signal is never made quieter by the optional repair route.
+        val quiet=prepareExport(dry,null,boosted.copy(originalBoost=OriginalBoostSettings()),standard,true){}
+        assertEquals(1f,quiet.gain,0f)
+    }
 }
