@@ -78,8 +78,9 @@ android {
                 applicationIdSuffix = dotReviewSuffix
                 versionNameSuffix = dotReviewVersionSuffix
                 manifestPlaceholders["shubabLabel"] = dotReviewLabel
-                // Stay unsigned unless a persistent, user-specific review key is supplied.
-                if (providers.environmentVariable("SHUBAB_KEYSTORE").isPresent) {
+                // Standalone QA61 is a separate package; use the runner debug signing key for testing only.
+                // An in-place update must still use the original review key.
+                if (qa61Standalone || providers.environmentVariable("SHUBAB_KEYSTORE").isPresent) {
                     signingConfig = signingConfigs.getByName("debug")
                 }
             } else if (providers.gradleProperty("shubabReview").orNull == "true") {
