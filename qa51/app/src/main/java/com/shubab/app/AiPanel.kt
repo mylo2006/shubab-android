@@ -114,69 +114,119 @@ internal fun proposeAi(model:CommandModel,text:String,initial:Fx,start:StudioEff
     return AiEdit(f,e,notes.joinToString("\n"))
 }
 
-@Composable internal fun AiPanel(src:AudioData?,canBoost:Boolean,fx:Fx,e:StudioEffects,busy:Boolean,
-    playing:Boolean,original:Boolean,toggle:()->Unit,compare:(Boolean)->Unit,openSong:()->Unit,open:Boolean,onClose:()->Unit,tracks:AiTracks,song:String,
-    musicStatus:()->AiMusicStatus,genreUri:Uri?,
-    stopSong:()->Unit,previewPositionSeconds:()->Double,openGuideScreen:(String)->Unit,apply:(Fx,StudioEffects)->Unit){
+internal class ChatHost(val src:AudioData?,val canBoost:Boolean,val fx:Fx,val e:StudioEffects,val busy:Boolean,
+    val playing:Boolean,val original:Boolean,val toggle:()->Unit,val compare:(Boolean)->Unit,val openSong:()->Unit,val open:Boolean,val onClose:()->Unit,val tracks:AiTracks,val song:String,
+    val musicStatus:()->AiMusicStatus,val genreUri:Uri?,
+    val stopSong:()->Unit,val previewPositionSeconds:()->Double,val openGuideScreen:(String)->Unit,val renderPlan:()->Fx,val apply:(Fx,StudioEffects)->Unit)
+
+@Composable internal fun AiPanel(host:ChatHost){
+    if(!host.open)return
     val context=LocalContext.current
     val scope=rememberCoroutineScope()
-    val preview=remember(scope){ lazy { AudioPlayer(scope) } }
+    val latest=rememberUpdatedState(host)
+    val draft=rememberSaveable(host.song,host.src==null){ mutableStateOf("") }
+    val help=rememberSaveable(host.song,host.src==null){ mutableStateOf(false) }
+    val chat=remember(host.src,host.song,scope){ChatSession(context,scope,latest,draft,help)}
+    DisposableEffect(chat){onDispose{chat.dispose()}}
+    LaunchedEffect(chat,host.fx,host.e,host.canBoost){chat.checkSettings()}
+    LaunchedEffect(chat,chat.previewGeneration){chat.watchPlayer()}
+    BackHandler { chat.close() }
+    chat.Screen()
+}
+
+private class ChatSession(
+    val context:android.content.Context, val scope:CoroutineScope,
+    val latest:State<ChatHost>, draft:MutableState<String>, help:MutableState<Boolean>
+){
+    var text by draft
+    var helpOpen by help
+    val src get()=latest.value.src
+    val canBoost get()=latest.value.canBoost
+    val fx get()=latest.value.fx
+    val e get()=latest.value.e
+    val busy get()=latest.value.busy
+    val playing get()=latest.value.playing
+    val original get()=latest.value.original
+    val toggle get()=latest.value.toggle
+    val compare get()=latest.value.compare
+    val openSong get()=latest.value.openSong
+    val onClose get()=latest.value.onClose
+    val tracks get()=latest.value.tracks
+    val song get()=latest.value.song
+    val musicStatus get()=latest.value.musicStatus
+    val genreUri get()=latest.value.genreUri
+    val stopSong get()=latest.value.stopSong
+    val previewPositionSeconds get()=latest.value.previewPositionSeconds
+    val openGuideScreen get()=latest.value.openGuideScreen
+    val renderPlan get()=latest.value.renderPlan
+    val apply get()=latest.value.apply
+
+    val currentMusicStatus get()=musicStatus
+    val currentFx get()=fx
+    val flags get()=e
+    val preview=lazy { AudioPlayer(scope) }
+    fun dispose(){job?.cancel();stopPreview()}
+    suspend fun watchPlayer(){
+        val token=previewGeneration
+        while(preview.isInitialized() && preview.value.playing)delay(100)
+        if(token==previewGeneration)previewPlaying=false
+    }
+    private var baseline=Triple(fx,e,canBoost)
+    fun checkSettings(){
+        val now=Triple(fx,e,canBoost)
+        if(now!=baseline){
+            baseline=now
+            proposal=null
+            stopPreview()
+            trial=null
+        }
+    }
     val inputForVocoder=vocoderInput(tracks.mix!=null,tracks.voice!=null)
-    var previewChoice by remember(tracks){mutableStateOf(false)}
-    var previewPlaying by remember {mutableStateOf(false)}
-    var previewGeneration by remember {mutableIntStateOf(0)}
-    var guideTopic by remember(tracks){mutableStateOf<String?>(null)}
+    var previewChoice by mutableStateOf(false)
+    var previewPlaying by mutableStateOf(false)
+    var previewGeneration by mutableIntStateOf(0)
+    var guideTopic by mutableStateOf<String?>(null)
     fun stopPreview(){
+        mixPlayback=false
         previewGeneration++
         if(preview.isInitialized())preview.value.stop()
         previewPlaying=false
     }
-    DisposableEffect(tracks,open){onDispose{if(preview.isInitialized())preview.value.stop()}}
-    LaunchedEffect(previewPlaying,previewGeneration){
-        if(previewPlaying){
-            while(preview.value.playing) delay(100)
-            previewPlaying=false
-        }
-    }
-    var model by remember {mutableStateOf<CommandModel?>(null)}
-    val store=remember { context.getSharedPreferences("shubab_ai3_history",0) }
-    val key=remember(song) { java.util.UUID.nameUUIDFromBytes(song.toByteArray()).toString() }
-    val saved=remember(key,src) { AiLog.decode(if(src==null)null else store.getString(key,null)) }
-    var text by rememberSaveable(key,src == null){mutableStateOf("")}
-    val history=remember(key,src){mutableStateListOf<Pair<Boolean,String>>().also{it.addAll(saved.lines)}}
-    var previous by remember(key,src){mutableStateOf(saved.previous)}
-    var command by remember(key,src){mutableStateOf("")}
-    var proposal by remember(tracks,fx,e,canBoost){mutableStateOf<AiEdit?>(null)}
-    val steps=remember(key,src){AiSteps()}
-    var job by remember(tracks){mutableStateOf<Job?>(null)}
-    var serial by remember(key,src){mutableIntStateOf(0)}
-    var helpOpen by rememberSaveable(key,src == null){mutableStateOf(false)}
-    var phase by remember(tracks){mutableStateOf("음원 분석 중…")}
-    var level by remember(tracks){mutableStateOf<AiLevel?>(null)}
-    var tones by remember(tracks){mutableStateOf<Map<String,ToneRead>?>(null)}
-    val currentMusicStatus by rememberUpdatedState(musicStatus)
-    var genreLoaded by remember(genreUri){mutableStateOf(false)}
-    var genreTag by remember(genreUri){mutableStateOf<String?>(null)}
-    val currentFx by rememberUpdatedState(fx)
-    val flags by rememberUpdatedState(e)
-    DisposableEffect(tracks){onDispose{job?.cancel()}}
+    var model by mutableStateOf<CommandModel?>(null)
+    val store=context.getSharedPreferences("shubab_ai3_history",0)
+    val key=java.util.UUID.nameUUIDFromBytes(song.toByteArray()).toString()
+    val saved=AiLog.decode(if(src==null)null else store.getString(key,null))
+    val history=mutableStateListOf<Pair<Boolean,String>>().also{it.addAll(saved.lines)}
+    var previous by mutableStateOf(saved.previous)
+    var command by mutableStateOf("")
+    var proposal by mutableStateOf<AiEdit?>(null)
+    val steps=AiSteps()
+    var job by mutableStateOf<Job?>(null)
+    var serial by mutableIntStateOf(0)
+    var phase by mutableStateOf("음원 분석 중…")
+    var level by mutableStateOf<AiLevel?>(null)
+    var tones by mutableStateOf<Map<String,ToneRead>?>(null)
+    var genreLoaded by mutableStateOf(false)
+    var genreTag by mutableStateOf<String?>(null)
     fun say(user:Boolean,line:String){
         history.add(user to line)
         while(history.size>60)history.removeAt(0)
         if(src!=null)store.edit().putString(key,AiLog(history.toList(),previous).encode()).apply()
         serial++
     }
-    if(!open)return
     fun close(){job?.cancel();job=null;proposal=null;stopPreview();onClose()}
-    BackHandler { close() }
     fun accept(){
         val next=proposal?:return
         if(busy || job!=null)return
+        if(Triple(fx,e,canBoost)!=baseline){checkSettings();return}
+        harsh.appliedFloor=trial?.floor
+        stopPreview()
+        trial=null
         steps.record(AiStep(AiEdit(fx,e,""),next,command,previous))
         apply(next.fx,next.switches)
         previous=command
         proposal=null
-        say(false,"적용 완료 · $command\n ${steps.size}단계까지 되돌릴 수 있어. 원곡과 보정음을 비교해 봐.")
+        say(false,"적용 완료 · $command\n ${steps.size}단계까지 되돌릴 수 있어. 파일 저장은 별도야.")
     }
     suspend fun showMusicReport(audio:AudioData) {
         phase="박자·조성·음정 확인 중…"
@@ -249,14 +299,65 @@ internal fun proposeAi(model:CommandModel,text:String,initial:Fx,start:StudioEff
         }
         job?.start()
     }
+    private val harsh=HarshConversation()
+    private var trial:HarshTrial?
+        get()=harsh.trial
+        set(value){harsh.trial=value}
+    private var mixPlayback by mutableStateOf(false)
+    var listeningBefore by mutableStateOf(false)
+
+
+    private fun listen(t:HarshTrial){
+        if(busy || job!=null || t.source!==tracks.mix)return
+        stopPreview()
+        stopSong()
+        mixPlayback=true
+        listeningBefore=t.dry
+        val token=previewGeneration
+        val player=preview.value
+        player.settings=t.plan()
+        player.seek(t.anchor)
+        player.start(t.source,null,t.source){ error ->
+            scope.launch {
+                if(token==previewGeneration){
+                    stopPreview()
+                    say(false,"미리듣기 오류 · $error")
+                }
+            }
+        }
+        previewPlaying=player.playing
+    }
+
+    private fun handleHarsh(input:String):Boolean {
+        val wasActive=trial!=null
+        val result=harsh.respond(input,tracks.mix,fx,e,steps,proposal!=null,previewPositionSeconds,renderPlan) ?: return false
+        if(!result.keep){
+            if(wasActive && result.listen==null)stopPreview()
+            proposal=result.edit
+            if(result.edit!=null)command="쇳소리 줄이기"
+            helpOpen=false
+            result.listen?.let(::listen)
+        }
+        say(false,result.message)
+        return true
+    }
+
     fun send(raw:String){
+        val src=src
+        val fx=fx
+        val e=e
         if(busy||job!=null||raw.isBlank())return
         val input=raw.trim()
         say(true,input)
         text=""
         previewChoice=false
         guideTopic=null
-        if(input in listOf("응","좋아","적용","적용해","네")){
+        if(handleHarsh(input))return
+        if(trial!=null && input !in listOf("적용","적용해","적용해줘","보정 적용","왜","왜?","이유","왜 그래?")){
+            if(input in listOf("응","좋아","네")){say(false,"반영하려면 ‘보정 적용’을 눌러 줘.");return}
+            stopPreview();trial=null;proposal=null
+        }
+        if(input in listOf("적용해줘","보정 적용","응","좋아","적용","적용해","네")){
             if(proposal!=null)accept() else say(false,"먼저 조절할 효과를 골라 줘.")
             return
         }
@@ -336,6 +437,7 @@ internal fun proposeAi(model:CommandModel,text:String,initial:Fx,start:StudioEff
         if(count!=null){
             try{
                 val prior=steps.rollback(count,fx,e)
+                harsh.appliedFloor=null
                 apply(prior.before.fx,prior.before.switches)
                 previous=prior.prior
                 say(false,"AI 조정을 ${count}단계 되돌렸어. 남은 단계 ${steps.size}개.")
@@ -404,45 +506,32 @@ internal fun proposeAi(model:CommandModel,text:String,initial:Fx,start:StudioEff
         }
         job?.start()
     }
-    AiChatScreen(
-        hasSong=src!=null, hasMix=tracks.mix!=null,
-        canLevel=tracks.voice==null||tracks.bed==null, canVocode=inputForVocoder!=VocoderInput.NONE,
-        trackLabels=tracks.available().joinToString(" · "){it.first},
-        canBoost=canBoost, busy=busy, working=job!=null,
-        playing=playing, original=original, previewPlaying=previewPlaying, previewChoice=previewChoice,
-        guideTopic=guideTopic, helpOpen=helpOpen, hasProposal=proposal!=null, hasPrevious=previous!=null,
-        stepCount=steps.size, phase=phase, serial=serial, history=history, text=text,
-        changeText={text=it}, dismissHelp={helpOpen=false},
-        send={send(it)}, openSong={stopPreview();proposal=null;helpOpen=false;openSong()},
-        close={close()}, accept={accept()}, startVocoderPreview={startVocoderPreview()},
-        stopPreview={stopPreview()}, compare=compare, toggle=toggle, openGuideScreen=openGuideScreen
-    )
-}
 
-@Composable
-private fun AiChatScreen(
-    hasSong:Boolean, hasMix:Boolean, canLevel:Boolean, canVocode:Boolean, trackLabels:String,
-    canBoost:Boolean, busy:Boolean, working:Boolean, playing:Boolean, original:Boolean,
-    previewPlaying:Boolean, previewChoice:Boolean, guideTopic:String?, helpOpen:Boolean,
-    hasProposal:Boolean, hasPrevious:Boolean, stepCount:Int, phase:String, serial:Int,
-    history:List<Pair<Boolean,String>>, text:String, changeText:(String)->Unit, dismissHelp:()->Unit,
-    send:(String)->Unit, openSong:()->Unit, close:()->Unit, accept:()->Unit,
-    startVocoderPreview:()->Unit, stopPreview:()->Unit, compare:(Boolean)->Unit,
-    toggle:()->Unit, openGuideScreen:(String)->Unit
-) {
-    val density=LocalDensity.current
-    val focus=LocalFocusManager.current
-    val scroll=rememberScrollState()
-    var fieldFocused by remember { mutableStateOf(false) }
-    val visibleOverlap=chatWindowBottomOverlap()
-    val imeBottom=WindowInsets.ime.getBottom(density)
-    val typing=imeBottom>0 || (fieldFocused && visibleOverlap>with(density){48.dp.roundToPx()})
-    // adjustResize may already account for the IME; pad only actual overlap.
-    val extraBottom=with(density){visibleOverlap.toDp()}
-    LaunchedEffect(serial,scroll.maxValue,typing){scroll.scrollTo(scroll.maxValue)}
-    fun submit(){if(text.isNotBlank()){focus.clearFocus();send(text)}}
-    fun loadSong(){focus.clearFocus();openSong()}
-    BoxWithConstraints(Modifier.fillMaxSize().background(Color.White).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)).padding(bottom=extraBottom)){
+    @Composable fun Screen(){
+        val hasSong=src!=null
+        val hasMix=tracks.mix!=null
+        val canLevel=tracks.voice==null||tracks.bed==null
+        val canVocode=inputForVocoder!=VocoderInput.NONE
+        val trackLabels=tracks.available().joinToString(" · "){it.first}
+        val working=job!=null
+        val hasProposal=proposal!=null
+        val hasPrevious=previous!=null
+        val stepCount=steps.size
+        val close=::close
+        val original=if(mixPlayback || trial!=null)listeningBefore else this.original
+        val density=LocalDensity.current
+        val focus=LocalFocusManager.current
+        val scroll=rememberScrollState()
+        var fieldFocused by remember { mutableStateOf(false) }
+        val visibleOverlap=chatWindowBottomOverlap()
+        val imeBottom=WindowInsets.ime.getBottom(density)
+        val typing=imeBottom>0 || (fieldFocused && visibleOverlap>with(density){48.dp.roundToPx()})
+        // adjustResize may already account for the IME; pad only actual overlap.
+        val extraBottom=with(density){visibleOverlap.toDp()}
+        LaunchedEffect(serial,scroll.maxValue,typing){scroll.scrollTo(scroll.maxValue)}
+        fun submit(){if(text.isNotBlank()){focus.clearFocus();send(text)}}
+        fun loadSong(){focus.clearFocus();stopPreview();proposal=null;trial=null;helpOpen=false;openSong()}
+        BoxWithConstraints(Modifier.fillMaxSize().background(Color.White).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)).padding(bottom=extraBottom)){
             val small=maxHeight<430.dp || typing
             val tiny=maxHeight<255.dp
             val ready=hasSong && !busy
@@ -462,12 +551,12 @@ private fun AiChatScreen(
                     }
                 }
                 if(!small && hasSong)Row(Modifier.fillMaxWidth().background(Color(0xFFF3F5F7),RoundedCornerShape(22.dp)).padding(5.dp),verticalAlignment=Alignment.CenterVertically){
-                    for(a in listOf(true,false)) TextButton(onClick={stopPreview();compare(a)},Modifier.weight(1f),enabled=ready,
+                    for(a in listOf(true,false)) TextButton(onClick={if(trial!=null)send(if(a)"보정 전" else "보정 후") else {stopPreview();compare(a)}},Modifier.weight(1f),enabled=ready,
                         colors=ButtonDefaults.textButtonColors(containerColor=if(original==a) Color(0xFFE9F4FA) else Color.Transparent)){
-                        Text(if(a)"원곡" else "보정음",color=if(original==a)blue else slate,fontWeight=FontWeight.SemiBold)
+                        Text(if(a && trial!=null)"보정 전" else if(a)"원곡" else "보정음",color=if(original==a)blue else slate,fontWeight=FontWeight.SemiBold)
                     }
                     Spacer(Modifier.width(5.dp))
-                    Button({if(previewPlaying)stopPreview() else toggle()},enabled=ready&&!working,colors=ButtonDefaults.buttonColors(containerColor=blue),contentPadding=PaddingValues(horizontal=17.dp)){
+                    Button({if(previewPlaying)stopPreview() else trial?.let{listen(it)} ?: toggle()},enabled=ready&&!working,colors=ButtonDefaults.buttonColors(containerColor=blue),contentPadding=PaddingValues(horizontal=17.dp)){
                         Glyph(if(playing||previewPlaying)"stop" else "play",Color.White,16)
                         Text(if(playing||previewPlaying)"  정지" else "  재생",color=Color.White)
                     }
@@ -495,26 +584,27 @@ private fun AiChatScreen(
                     }
                     if(helpOpen)ChatChip("전체 사용설명서"){send("사용설명서")}
                     if(previewChoice)Button({startVocoderPreview()},enabled=!busy&&!working){Text("보컬 분리하고 미리듣기")}
-                    if(previewPlaying)ChatChip("보코더 미리듣기 정지"){stopPreview()}
+                    if(previewPlaying && (small || !mixPlayback))ChatChip(if(mixPlayback)"미리듣기 정지" else "보코더 미리듣기 정지"){stopPreview()}
                     if(helpOpen) AiAvailableActions(
                         groups=aiHelpGroups(hasSong,hasMix,canBoost,hasProposal,stepCount>0,
                             canLevel=canLevel,canVocode=canVocode),
-                        enabled=!busy&&!working,onDismiss={dismissHelp()}
+                        enabled=!busy&&!working,onDismiss={helpOpen=false}
                     ){ action->
                         if(action.command=="완성곡 열기") loadSong()
                         else { focus.clearFocus();send(action.command) }
                     }
                     if(hasProposal)Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                        if(small && trial!=null)ChatChip("비교"){send("비교")}
                         Button({accept()},enabled=!busy&&!working&&text.isBlank(),colors=ButtonDefaults.buttonColors(containerColor=blue)){Text("보정 적용",color=Color.White)}
                         ChatChip("이유 보기"){send("왜?")}
                         ChatChip("취소"){send("제안 취소")}
                     }
                 }
-                if(this@BoxWithConstraints.maxHeight>=116.dp){
+                if(!typing && this@BoxWithConstraints.maxHeight>=116.dp){
                     val options=listOfNotNull("전체 최적화","음량만 맞춰줘",if(hasPrevious)"조금 더" else null,if(stepCount>0)"아까보다 약하게" else null,if(stepCount>0)"방금 효과 취소해" else null,if(stepCount>=3)"세 단계 전으로" else null,"음원 분석","도움말","보컬이 먹먹해","베이스가 따로 놀아","소리가 쨍해","풍성하게","보컬을 앞으로","목소리가 튀어","자동 마스터링","베이스 2dB 올려","리버브 10% 올려","치찰음 줄여","보컬 선명하게","드럼 2dB 올려")
                     Row(Modifier.fillMaxWidth().semantics{contentDescription="명령어 예시"}
                         .horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(7.dp)){
-                        for(s in options)ChatChip(s){if(!working&&!busy){if(isAiHelpRequest(s)){focus.clearFocus();send(s)} else if(!hasSong)changeText(s) else if(text.isNotBlank())changeText((text.trimEnd()+" "+s).take(160)) else {focus.clearFocus();send(s)}}}
+                        for(s in options)ChatChip(s){if(!working&&!busy){if(isAiHelpRequest(s)){focus.clearFocus();send(s)} else if(!hasSong)setDraft(s) else if(text.isNotBlank())setDraft((text.trimEnd()+" "+s).take(160)) else {focus.clearFocus();send(s)}}}
                     }
                 }
                 val enabled=!busy&&!working&&text.isNotBlank()
@@ -522,7 +612,7 @@ private fun AiChatScreen(
                     .background(Color.White,RoundedCornerShape(29.dp))
                     .border(1.dp,if(typing)Color(0xFFA1D1E7) else Color(0xFFE0E4E8),RoundedCornerShape(29.dp)).padding(5.dp),verticalAlignment=Alignment.CenterVertically){
                     IconButton({loadSong()},enabled=!busy&&!working,modifier=Modifier.semantics{contentDescription="완성곡 열기"}){Glyph("plus",blue)}
-                    BasicTextField(value=text,onValueChange={changeText(it.take(160))},modifier=Modifier.weight(1f).padding(horizontal=3.dp)
+                    BasicTextField(value=text,onValueChange={setDraft(it.take(160))},modifier=Modifier.weight(1f).padding(horizontal=3.dp)
                         .onFocusChanged{fieldFocused=it.isFocused}.semantics{contentDescription="음악 요청 입력"},
                         enabled=!working,maxLines=if(tiny)2 else 3,textStyle=TextStyle(color=ink,fontSize=16.sp,lineHeight=22.sp),cursorBrush=SolidColor(blue),
                         keyboardOptions=KeyboardOptions(imeAction=ImeAction.Send),keyboardActions=KeyboardActions(onSend={submit()}),
@@ -536,6 +626,9 @@ private fun AiChatScreen(
                 }
             }
         }
+    }
+
+    private fun setDraft(value:String){ text=value }
 }
 
 @Composable
