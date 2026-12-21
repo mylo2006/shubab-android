@@ -150,21 +150,29 @@ internal class MixRender(vocal: AudioData, backing: AudioData?, private val sett
     }
 }
 
+/** Export-only peak handling. Never changes the project's FX or boost settings. */
+internal data class ExportPreflight(val peak: Float, val gain: Float)
+internal class ExportPeakExceeded(message: String) : IllegalArgumentException(message)
+
 internal fun checkExport(vocal: AudioData, backing: AudioData?, fx: Fx, spec: ExportSpec,
-                         check: () -> Unit): Float {
+                         check: () -> Unit): Float =
+    prepareExport(vocal,backing,fx,spec,false,check).peak
+
+internal fun prepareExport(vocal: AudioData, backing: AudioData?, fx: Fx, spec: ExportSpec,
+                           repairPeak: Boolean, check: () -> Unit): ExportPreflight {
     val selected = if (spec.backingOnly) requireNotNull(backing) { "반주 파일을 먼저 불러오세요." } else vocal
-    require(selected.frames > 0)
+    require(selected.frames > 0) { "저장할 음원 데이터가 없습니다." }
     val rate = if (spec.rate == 0) selected.sampleRate else spec.rate
     require(spec.format.ext != "mp3" || rate in listOf(32000,44100,48000)) {
         "MP3: 44.1 또는 48 kHz를 선택하세요 / Select 44.1 or 48 kHz for this MP3 bitrate"
     }
-    // Solo/original-stem routes do not mix the original-rhythm boosts.
+    // Preserve the existing strict export guard, including the original stem exceptions.
     val boostsMix = !spec.vocalOnly && !spec.backingOnly && !spec.originalStem &&
         (backing != null || fx.wholeMixInput) &&
         ((fx.originalRhythm.bass?.frames ?: 0) > 0 && fx.originalBoost.extra(true) > 0f ||
          (fx.originalRhythm.drums?.frames ?: 0) > 0 && fx.originalBoost.extra(false) > 0f)
     val render = MixRender(vocal,backing,fx,spec)
-    val playbackPeak = if (boostsMix) ExportPeakAudit(render.channels) else null
+    val playbackPeak = if (boostsMix || repairPeak) ExportPeakAudit(render.channels) else null
     var peak = 0f
     render.blocks(check) { data, count ->
         for (i in 0 until count*render.channels) {
@@ -173,24 +181,49 @@ internal fun checkExport(vocal: AudioData, backing: AudioData?, fx: Fx, spec: Ex
         }
         playbackPeak?.accept(data,count)
     }
-    require(peak < 1f) { "클리핑 위험 / Clipping risk · %.2f dBFS · 출력 음량을 낮추거나 리미터를 켜세요 / Lower output or enable limiter".format(20*log10(peak)) }
-    if (playbackPeak != null) checkInterpolatedExportPeak(playbackPeak.finish())
-    return peak
+    val estimatedPeak = playbackPeak?.finish()
+    val unsafe = peak >= 1f || (estimatedPeak != null && estimatedPeak >= 1.0)
+    if (!unsafe) return ExportPreflight(peak,1f)
+    if (!repairPeak) {
+        if (peak >= 1f) throw ExportPeakExceeded(
+            "클리핑 위험 / Clipping risk · %.2f dBFS · 출력 음량을 낮추거나 리미터를 켜세요 / Lower output or enable limiter".format(20*log10(peak)))
+        throw ExportPeakExceeded(
+            "재생 피크 초과 · %+.2f dBTP(추정) · 원곡 드럼·베이스 강화량이나 출력 음량을 낮춰 주세요 / Playback peak too high · Lower original drum/bass boost or output level".format(20*log10(requireNotNull(estimatedPeak))))
+    }
+    // Explicitly requested retry: apply a single gain after all DSP, not a compressor.
+    // A -1 dBTP estimated PCM ceiling (extra margin for MP3) protects the rendered signal.
+    // MP3 decoding itself can introduce additional peaks; do not promise codec true-peak compliance.
+    val ceiling = 10.0.pow((if (spec.format.ext == "mp3") -1.5 else -1.0)/20.0)
+    val measured = max(peak.toDouble(), estimatedPeak ?: 0.0)
+    val gain = (ceiling/measured).coerceAtMost(1.0).toFloat()
+    require(gain.isFinite() && gain > 0f) { "안전 보정에 필요한 출력 값을 계산할 수 없습니다." }
+    return ExportPreflight(peak*gain,gain)
 }
 
 internal fun encodeMix(stream: OutputStream, vocal: AudioData, backing: AudioData?, fx: Fx,
-                       spec: ExportSpec, check: () -> Unit) {
+                       spec: ExportSpec, check: () -> Unit) =
+    encodeMixWithGain(stream,vocal,backing,fx,spec,1f,check)
+
+internal fun encodeMixWithGain(stream: OutputStream, vocal: AudioData, backing: AudioData?, fx: Fx,
+                               spec: ExportSpec, finalGain: Float, check: () -> Unit) {
+    require(finalGain.isFinite() && finalGain > 0f && finalGain <= 1f)
     val render = MixRender(vocal,backing,fx,spec)
     val output = DataOutputStream(stream.buffered(65536))
+    fun blocks(sink: (FloatArray,Int) -> Unit) {
+        render.blocks(check) { data,count ->
+            if (finalGain == 1f) sink(data,count)
+            else sink(FloatArray(count*render.channels) { i -> data[i]*finalGain },count)
+        }
+    }
     when (spec.format.ext) {
         "wav" -> writeWav(output,render.channels,render.rate,render.frames,spec.format.bits) { sink ->
-            render.blocks(check,sink)
+            blocks(sink)
         }
         "flac" -> FlacWriter(output,render.channels,render.rate,render.frames,spec.format.bits).also { writer ->
-            render.blocks(check,writer::write)
+            blocks(writer::write)
         }
         "mp3" -> Mp3Writer(output,render.channels,render.rate,spec.format.bits).use { writer ->
-            render.blocks(check,writer::write)
+            blocks(writer::write)
             writer.finish()
         }
     }
